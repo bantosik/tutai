@@ -11,6 +11,7 @@ from localai.config import AppConfig
 from localai.llm import LLMInference
 from localai.stt import SpeechToText
 from localai.textinsert import insert_text
+from localai.timing import Phases
 from localai.tts import TextToSpeech
 
 logger = logging.getLogger(__name__)
@@ -71,19 +72,25 @@ class Pipeline:
         Called on hotkey release, runs in a worker thread.
         """
         with self._lock:
+            phases = Phases("dictation")
             if on_status:
                 on_status("Transcribing...")
 
-            audio = self.recorder.stop()
+            with phases.step("stop_record") as m:
+                audio = self.recorder.stop()
+                m["samples"] = len(audio)
             if len(audio) == 0:
+                phases.finish()
                 if on_status:
                     on_status("Ready")
                 return
 
             try:
-                text = self.stt.transcribe(audio)
+                with phases.step("stt"):
+                    text = self.stt.transcribe(audio)
             except Exception:
                 logger.exception("Transcription failed")
+                phases.finish()
                 if on_status:
                     on_status("Error: transcription")
                 return
@@ -91,8 +98,10 @@ class Pipeline:
             if text.strip():
                 if on_status:
                     on_status("Typing...")
-                insert_text(text)
+                with phases.step("insert", chars=len(text)):
+                    insert_text(text)
 
+            phases.finish()
             if on_status:
                 on_status("Ready")
 
@@ -102,24 +111,31 @@ class Pipeline:
         Called on hotkey release, runs in a worker thread.
         """
         with self._lock:
+            phases = Phases("assistant")
             if on_status:
                 on_status("Transcribing...")
 
-            audio = self.recorder.stop()
+            with phases.step("stop_record") as m:
+                audio = self.recorder.stop()
+                m["samples"] = len(audio)
             if len(audio) == 0:
+                phases.finish()
                 if on_status:
                     on_status("Ready")
                 return
 
             try:
-                text = self.stt.transcribe(audio)
+                with phases.step("stt"):
+                    text = self.stt.transcribe(audio)
             except Exception:
                 logger.exception("Transcription failed")
+                phases.finish()
                 if on_status:
                     on_status("Error: transcription")
                 return
 
             if not text.strip():
+                phases.finish()
                 if on_status:
                     on_status("Ready")
                 return
@@ -127,6 +143,7 @@ class Pipeline:
             logger.info(f"User said: {text}")
 
             if not self.llm.is_loaded:
+                phases.finish()
                 if on_status:
                     on_status("LLM not loaded")
                 return
@@ -136,22 +153,29 @@ class Pipeline:
 
             try:
                 if self.tts.is_loaded:
-                    # Stream LLM response into TTS sentence-by-sentence
+                    # Stream LLM response into TTS sentence-by-sentence.
+                    # Note: LLM generation and TTS playback overlap here, so the
+                    # `llm_tts` step is wall-clock end-to-end (not the sum of parts).
+                    # The inner llm.stream and tts.synthesize/play timings give the
+                    # per-component breakdown.
                     if on_status:
                         on_status("Speaking...")
-                    self.tts.speak_streamed(
-                        self.llm.generate_stream(text, self.config.system_prompt)
-                    )
+                    with phases.step("llm_tts"):
+                        self.tts.speak_streamed(
+                            self.llm.generate_stream(text, self.config.system_prompt)
+                        )
                 else:
-                    # No TTS — just generate and log
-                    response = self.llm.generate(text, self.config.system_prompt)
+                    with phases.step("llm"):
+                        response = self.llm.generate(text, self.config.system_prompt)
                     logger.info(f"Assistant: {response}")
             except Exception:
                 logger.exception("Assistant pipeline failed")
+                phases.finish()
                 if on_status:
                     on_status("Error: assistant")
                 return
 
+            phases.finish()
             if on_status:
                 on_status("Ready")
 

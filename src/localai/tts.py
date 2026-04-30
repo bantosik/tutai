@@ -10,6 +10,7 @@ import numpy as np
 import sounddevice as sd
 
 from localai.config import ModelConfig
+from localai.timing import measure
 
 # Sentence-ending pattern for streaming TTS
 _SENTENCE_END = re.compile(r"[.!?]\s")
@@ -34,22 +35,27 @@ class TextToSpeech:
         config_path = (
             str(Path(self._config.tts_config).expanduser()) if self._config.tts_config else None
         )
-        self._voice = PiperVoice.load(model_path, config_path=config_path)
-        self._sample_rate = self._voice.config.sample_rate
+        with measure("tts.load", model=Path(model_path).name):
+            self._voice = PiperVoice.load(model_path, config_path=config_path)
+            self._sample_rate = self._voice.config.sample_rate
 
     def speak(self, text: str) -> None:
         """Synthesize text and play through the default audio output."""
         if self._voice is None:
             raise RuntimeError("Voice not loaded. Call load() first.")
 
-        # Newer Piper API: synthesize() yields AudioChunk objects
-        chunks = list(self._voice.synthesize(text))
-        if not chunks:
-            return
+        with measure("tts.synthesize", chars=len(text)) as m:
+            # Newer Piper API: synthesize() yields AudioChunk objects
+            chunks = list(self._voice.synthesize(text))
+            if not chunks:
+                return
+            audio = np.concatenate([c.audio_int16_array for c in chunks])
+            sr = chunks[0].sample_rate
+            m["audio_s"] = round(len(audio) / sr, 2)
 
-        audio = np.concatenate([c.audio_int16_array for c in chunks])
-        sd.play(audio, samplerate=chunks[0].sample_rate)
-        sd.wait()
+        with measure("tts.play", samples=len(audio)):
+            sd.play(audio, samplerate=sr)
+            sd.wait()
 
     def speak_streamed(self, text_chunks: Iterator[str]) -> None:
         """Accept an iterator of text chunks (e.g. from LLM streaming),

@@ -17,6 +17,7 @@ import sys
 
 from localai.config import load_config
 from localai.llm import LLMInference
+from localai.timing import measure
 
 
 def _read_prompt(args: argparse.Namespace) -> str:
@@ -40,6 +41,11 @@ def _read_prompt(args: argparse.Namespace) -> str:
 
 
 def main() -> int:
+    with measure("cli.llm.total"):
+        return _main()
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(
         prog="localai-llm",
         description="Run a prompt through the local LLM. Pipeable.",
@@ -104,10 +110,11 @@ def main() -> int:
         print(f"Using server {server}...", file=sys.stderr)
         from localai import client
         try:
-            response = client.llm(
-                server, prompt, system=system_prompt,
-                max_tokens=args.max_tokens, temperature=args.temperature,
-            )
+            with measure("cli.llm.server_call"):
+                response = client.llm(
+                    server, prompt, system=system_prompt,
+                    max_tokens=args.max_tokens, temperature=args.temperature,
+                )
         except Exception as exc:
             print(f"Server call failed: {exc}", file=sys.stderr)
             return 1

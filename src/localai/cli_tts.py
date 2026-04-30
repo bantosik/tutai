@@ -19,6 +19,7 @@ import wave
 from pathlib import Path
 
 from localai.config import load_config
+from localai.timing import measure
 from localai.tts import TextToSpeech
 
 
@@ -34,6 +35,11 @@ def _read_text(args: argparse.Namespace) -> str:
 
 
 def main() -> int:
+    with measure("cli.tts.total"):
+        return _main()
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(
         prog="localai-tts",
         description="Speak text via Piper TTS. Pipeable.",
@@ -80,7 +86,8 @@ def main() -> int:
         print(f"Using server {server}...", file=sys.stderr)
         from localai import client
         try:
-            wav_bytes = client.tts_to_bytes(server, text)
+            with measure("cli.tts.server_call", chars=len(text)):
+                wav_bytes = client.tts_to_bytes(server, text)
         except Exception as exc:
             print(f"Server call failed: {exc}", file=sys.stderr)
             return 1

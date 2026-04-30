@@ -21,6 +21,7 @@ from pathlib import Path
 
 from localai.config import load_config
 from localai.stt import SpeechToText
+from localai.timing import measure
 
 
 def _format_srt(segments: list[dict]) -> str:
@@ -48,6 +49,11 @@ def _copy_to_clipboard(text: str) -> None:
 
 
 def main() -> int:
+    with measure("cli.transcribe.total"):
+        return _main()
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(
         prog="localai-transcribe",
         description="Transcribe an audio file using faster-whisper.",
@@ -93,7 +99,8 @@ def main() -> int:
         print(f"Using server {server}...", file=sys.stderr)
         from localai import client
         try:
-            output = client.transcribe(server, args.audio_file, language=args.language)
+            with measure("cli.transcribe.server_call"):
+                output = client.transcribe(server, args.audio_file, language=args.language)
         except Exception as exc:
             print(f"Server call failed: {exc}", file=sys.stderr)
             return 1

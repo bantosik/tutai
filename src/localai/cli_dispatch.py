@@ -311,9 +311,22 @@ def handle_timer(params: dict[str, Any]) -> str:
     rc, _ = _shortcut_run("Start Timer", str(seconds))
     if rc == 0:
         return f"Timer started: {seconds}s ({label})"
-    # Fallback: schedule a `say` + notification via launchd-style at(1)
-    cmd = f'sleep {seconds} && osascript -e \'display notification "{_osa_quote(label)} done" with title "Timer" sound name "default"\' && say "{_osa_quote(label)} timer done"'
-    subprocess.Popen(["bash", "-c", cmd], start_new_session=True)
+    # Fallback: detached Python helper that sleeps then fires notification + say.
+    # Avoids `bash -c` + f-string interpolation (was vulnerable to shell injection
+    # when `label` contained a single quote, since _osa_quote only escapes for
+    # AppleScript double-quoted literals).
+    notif_script = (
+        f'display notification "{_osa_quote(label)} done" '
+        f'with title "Timer" sound name "default"'
+    )
+    say_text = f"{label} timer done"
+    helper = (
+        "import time, subprocess\n"
+        f"time.sleep({seconds})\n"
+        f"subprocess.run(['osascript', '-e', {notif_script!r}])\n"
+        f"subprocess.run(['say', {say_text!r}])\n"
+    )
+    subprocess.Popen([sys.executable, "-c", helper], start_new_session=True)
     return f"Timer (background) {seconds}s — {label}"
 
 

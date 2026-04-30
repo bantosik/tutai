@@ -24,13 +24,14 @@ import json
 import logging
 import tempfile
 import threading
+import time
 import wave
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -122,6 +123,21 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="LocalAI", version="0.1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def timing_middleware(request: Request, call_next):
+    """Time every request, log it, and surface the total in `X-Timing-Total`.
+    Per-model timings (stt/llm/tts) are emitted separately by `localai.timing`."""
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    elapsed = time.perf_counter() - t0
+    response.headers["X-Timing-Total"] = f"{elapsed:.3f}s"
+    logger.info(
+        "[timing] http %s %s %.3fs status=%s",
+        request.method, request.url.path, elapsed, response.status_code,
+    )
+    return response
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────

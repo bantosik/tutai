@@ -207,6 +207,40 @@ You can also click items in the menu to trigger dictation/assistant manually (ha
 
 The GIL is not a bottleneck — faster-whisper, llama-cpp, and Piper all release it during their C/C++ inference loops.
 
+### Performance & timing
+
+Every inference call and pipeline phase is instrumented and prints to **stderr** as `[timing] <label> <seconds>` lines. CLI stdout pipes stay clean.
+
+Sample dictation run:
+
+```
+[timing] stt.load 1.842s model=base
+[timing] dictation.stop_record 0.012s samples=48000
+[timing] stt.transcribe 0.451s chars=64 segments=1 audio_s=3.0
+[timing] dictation.stt 0.452s
+[timing] dictation.insert 0.183s chars=64
+[timing] dictation.total 0.654s (stop_record=0.012s, stt=0.452s, insert=0.183s)
+```
+
+Sample assistant run:
+
+```
+[timing] dictation.stt 0.451s
+[timing] llm.stream 4.231s out_tok=87 ttft=0.182s tok/s=20.6
+[timing] tts.synthesize 0.314s chars=152 audio_s=6.4
+[timing] tts.play 6.412s samples=141312
+[timing] assistant.llm_tts 6.730s
+[timing] assistant.total 7.205s (stop_record=0.011s, stt=0.451s, llm_tts=6.730s)
+```
+
+Server requests log a per-endpoint line and surface the wall-clock total in the `X-Timing-Total` response header:
+
+```
+INFO:localai.server:[timing] http POST /transcribe 0.512s status=200
+```
+
+Disable all timing output with `LOCALAI_TIMING=0` (e.g. for benchmarks where stderr noise matters).
+
 ---
 
 ## Models
@@ -322,11 +356,11 @@ For Polish/Spanish/multilingual content, **use `large-v3`**. For English-only di
 
 The two CLI commands are designed for shell pipelines, which makes them easy to wire into Shortcuts via the **Run Shell Script** action.
 
-The full path to each binary is:
+The full path to each binary is `<localai>/.venv/bin/localai-transcribe`, where `<localai>` is the absolute path to wherever you cloned this repo. Get it with `pwd` from the repo root, then substitute it into the snippets below — Shortcuts doesn't inherit your shell `PATH`, so absolute paths are required.
 
 ```
-/Users/you/projects/localai/.venv/bin/localai-transcribe
-/Users/you/projects/localai/.venv/bin/localai-llm
+<localai>/.venv/bin/localai-transcribe
+<localai>/.venv/bin/localai-llm
 ```
 
 Always set:
@@ -340,7 +374,7 @@ Always set:
 2. In the right-side **i** panel, enable **Use as Quick Action** → **Finder**, set **Receive** to *Audio Files / Movies*.
 3. Add **Run Shell Script** action:
    ```bash
-   /Users/you/projects/localai/.venv/bin/localai-transcribe "$1" --copy 2>/dev/null
+   <localai>/.venv/bin/localai-transcribe "$1" --copy 2>/dev/null
    ```
 4. (Optional) Add **Show Notification** with text `Transcript copied`.
 
@@ -351,8 +385,8 @@ Always set:
 1. New Shortcut: `Summarize Voice Memo`. Receive: *Audio Files*.
 2. **Run Shell Script**:
    ```bash
-   /Users/you/projects/localai/.venv/bin/localai-transcribe "$1" 2>/dev/null \
-     | /Users/you/projects/localai/.venv/bin/localai-llm \
+   <localai>/.venv/bin/localai-transcribe "$1" 2>/dev/null \
+     | <localai>/.venv/bin/localai-llm \
          --temperature 0.1 \
          --system "Summarize this voice memo in 2-3 sentences. Output only the summary." \
          --copy 2>/dev/null
@@ -364,7 +398,7 @@ Always set:
 ```bash
 INPUT="$1"
 OUTPUT="${INPUT%.*}.txt"
-/Users/you/projects/localai/.venv/bin/localai-transcribe "$INPUT" --output "$OUTPUT" 2>/dev/null
+<localai>/.venv/bin/localai-transcribe "$INPUT" --output "$OUTPUT" 2>/dev/null
 echo "$OUTPUT"
 ```
 
@@ -373,8 +407,8 @@ The Shortcut's output is the new file's path, so you can chain it into **Show in
 ### Shortcut 4 — Translate audio file to Polish
 
 ```bash
-/Users/you/projects/localai/.venv/bin/localai-transcribe "$1" 2>/dev/null \
-  | /Users/you/projects/localai/.venv/bin/localai-llm \
+<localai>/.venv/bin/localai-transcribe "$1" 2>/dev/null \
+  | <localai>/.venv/bin/localai-llm \
       --temperature 0.1 \
       --system "You are a translator. Output ONLY the Polish translation of the user's text. No explanation, no greeting." \
       2>/dev/null

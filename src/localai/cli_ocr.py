@@ -16,9 +16,15 @@ import sys
 from pathlib import Path
 
 from localai.ocr import recognize_text, supported_languages
+from localai.timing import measure
 
 
 def main() -> int:
+    with measure("cli.ocr.total"):
+        return _main()
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(
         prog="localai-ocr",
         description="Recognize text in an image using Apple Vision (free, on-device).",
@@ -70,7 +76,8 @@ def main() -> int:
         print(f"Using server {server}...", file=sys.stderr)
         from localai import client
         try:
-            result = client.ocr(server, args.image, languages=args.language, fast=args.fast)
+            with measure("cli.ocr.server_call"):
+                result = client.ocr(server, args.image, languages=args.language, fast=args.fast)
         except Exception as exc:
             print(f"Server call failed: {exc}", file=sys.stderr)
             return 1
@@ -80,12 +87,14 @@ def main() -> int:
             output = result["text"]
     else:
         try:
-            blocks = recognize_text(
-                args.image,
-                languages=args.language,
-                fast=args.fast,
-                use_language_correction=not args.no_correction,
-            )
+            with measure("cli.ocr.recognize") as m:
+                blocks = recognize_text(
+                    args.image,
+                    languages=args.language,
+                    fast=args.fast,
+                    use_language_correction=not args.no_correction,
+                )
+                m["blocks"] = len(blocks)
         except Exception as exc:
             print(f"OCR failed: {exc}", file=sys.stderr)
             return 1
