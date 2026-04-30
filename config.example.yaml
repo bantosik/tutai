@@ -1,0 +1,31 @@
+# LocalAI Configuration
+# Copy to ~/.config/localai/config.yaml and adjust paths.
+
+hotkeys:
+  dictation: "<cmd>+<shift>+d"    # Push-to-talk for dictation (paste into focused field)
+  assistant: "<cmd>+<shift>+a"    # Push-to-talk for voice assistant
+
+models:
+  # Whisper model: "tiny", "base", "small", "medium", "large-v3"
+  # Use "base" for multilingual (PL/EN/ES), "base.en" for English-only (faster)
+  whisper_model: "base"
+  whisper_language: null           # null = auto-detect, or "pl", "en", "es"
+
+  # Path to GGUF model file (download with: make download-llm)
+  llm_model: "~/.local/share/localai/models/mistral-7b-instruct-v0.3.Q4_K_M.gguf"
+  llm_n_gpu_layers: -1            # -1 = all layers on Metal GPU
+  llm_context_length: 4096
+
+  # Path to Piper TTS ONNX model (download with: make download-tts)
+  tts_model: "~/.local/share/localai/models/en_US-amy-medium.onnx"
+  tts_config: "~/.local/share/localai/models/en_US-amy-medium.onnx.json"
+
+audio:
+  sample_rate: 16000
+  channels: 1
+  vad_threshold: 0.5              # Silero VAD confidence (0.0-1.0)
+  silence_duration: 1.5           # Seconds of silence to auto-stop recording
+  max_duration: 30.0              # Max recording length in seconds
+
+models_dir: "~/.local/share/localai/models"
+system_prompt: "You are a helpful assistant. Be concise."

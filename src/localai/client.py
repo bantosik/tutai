@@ -1,0 +1,82 @@
+"""Thin HTTP client to talk to localai-server.
+
+CLIs use it transparently when LOCALAI_SERVER env var (or --server flag) is set.
+Falls back to in-process model loading otherwise.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+
+DEFAULT_TIMEOUT = 600.0  # generous — first cold call loads a model
+
+
+def get_server_url() -> str | None:
+    """Return server URL from env var, or None to use in-process models."""
+    return os.environ.get("LOCALAI_SERVER") or None
+
+
+def _client(url: str) -> httpx.Client:
+    return httpx.Client(base_url=url, timeout=DEFAULT_TIMEOUT)
+
+
+def health(url: str) -> dict[str, Any]:
+    with _client(url) as c:
+        r = c.get("/health")
+        r.raise_for_status()
+        return r.json()
+
+
+def transcribe(url: str, audio_path: str | Path, language: str | None = None) -> str:
+    with _client(url) as c, open(audio_path, "rb") as f:
+        files = {"audio": (Path(audio_path).name, f, "application/octet-stream")}
+        data = {"language": language} if language else {}
+        r = c.post("/transcribe", files=files, data=data)
+        r.raise_for_status()
+        return r.json()["text"]
+
+
+def ocr(url: str, image_path: str | Path, languages: list[str] | None = None, fast: bool = False) -> dict[str, Any]:
+    with _client(url) as c, open(image_path, "rb") as f:
+        files = {"image": (Path(image_path).name, f, "application/octet-stream")}
+        data: dict[str, Any] = {"fast": fast}
+        if languages:
+            data["languages"] = ",".join(languages)
+        r = c.post("/ocr", files=files, data=data)
+        r.raise_for_status()
+        return r.json()
+
+
+def llm(
+    url: str, prompt: str, system: str | None = None, max_tokens: int = 512, temperature: float = 0.7
+) -> str:
+    with _client(url) as c:
+        body = {"prompt": prompt, "max_tokens": max_tokens, "temperature": temperature}
+        if system:
+            body["system"] = system
+        r = c.post("/llm", json=body)
+        r.raise_for_status()
+        return r.json()["text"]
+
+
+def intent(url: str, text: str, system: str | None = None) -> dict[str, Any]:
+    with _client(url) as c:
+        body: dict[str, Any] = {"text": text}
+        if system:
+            body["system"] = system
+        r = c.post("/intent", json=body)
+        r.raise_for_status()
+        return r.json()
+
+
+def tts_to_bytes(url: str, text: str) -> bytes:
+    """Return WAV bytes for the synthesized audio."""
+    with _client(url) as c:
+        r = c.post("/tts", json={"text": text})
+        r.raise_for_status()
+        return r.content

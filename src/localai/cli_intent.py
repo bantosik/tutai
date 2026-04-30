@@ -1,0 +1,228 @@
+"""Intent extraction CLI — designed for use from Apple Shortcuts.
+
+Reads text on stdin (or as positional argument), runs it through the local
+LLM with a structured-intent system prompt, and outputs validated JSON.
+
+If the LLM produces unparseable output, falls back to `{"intent": "unknown",
+"english": <input>, "params": {}}` so downstream Shortcuts always get a
+parseable dictionary.
+
+Usage:
+    echo "Ustaw timer na 10 minut" | localai-intent
+    localai-intent "Send a message to mom that I'm late"
+    localai-intent --pretty < transcript.txt
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime
+
+from localai.config import load_config
+from localai.llm import LLMInference
+
+INTENT_SYSTEM_PROMPT = """\
+You are an intent classifier for voice commands. The user may speak in Polish, English, or Spanish.
+
+Your job:
+1. Detect the user's source language.
+2. Classify the intent.
+3. Extract parameters, following the LANGUAGE RULES below.
+4. Produce a short English summary in the "english" field for system notifications.
+
+CRITICAL LANGUAGE RULES — read carefully:
+
+USER-AUTHORED CONTENT (must be kept in the SOURCE language, never translated):
+- note.body
+- note.title  (unless user explicitly asks for it in another language)
+- message.body
+- email.body
+- email.subject
+- timer.label
+
+ACTION METADATA (should be normalized to English where it makes sense):
+- intent          (always English keyword from the enum below)
+- english         (always English summary of the whole command)
+- app_name        (proper nouns — keep as said: "Calculator", "Spotify")
+- recipient       (proper nouns — keep as said: "mama", "Anna", "John")
+- search.query    (keep in source language unless searching English-only resources)
+
+Example — user says "Stwórz notatkę: kupić mleko, chleb, jajka":
+  WRONG (do not do this):
+    {"intent":"note","english":"...","params":{"title":"Shopping","body":"buy milk, bread, eggs"}}
+  RIGHT:
+    {"intent":"note","english":"Create a note about shopping","params":{"title":"Zakupy","body":"kupić mleko, chleb, jajka"}}
+
+Output ONLY valid minified JSON. No prose, no markdown, no code fence, no commentary.
+
+Schema:
+{
+  "intent": "note" | "reminder" | "calendar" | "message" | "email" | "timer" | "alarm" | "search" | "open_app" | "weather" | "system" | "speak" | "unknown",
+  "english": string,
+  "params": object
+}
+
+Per-intent params:
+- note:     {"title": string, "body": string}              — body in source language
+- reminder: {"title": string, "datetime": "ISO8601" | null} — title in source language
+- calendar: {"title": string, "datetime": "ISO8601", "duration_minutes": int, "location": string | null}
+- message:  {"recipient": string, "body": string}          — body in source language
+- email:    {"recipient": string, "subject": string, "body": string} — subject+body in source language
+- timer:    {"duration_seconds": int, "label": string | null} — label in source language
+- alarm:    {"datetime": "ISO8601"}
+- search:   {"query": string, "engine": "spotlight" | "web"}
+- open_app: {"app_name": string}
+- weather:  {"location": string | null}
+- system:   {"setting": "volume" | "brightness" | "focus" | "do_not_disturb", "value": "up" | "down" | "on" | "off" | number}
+- speak:    {"text": string}                               — text in source language
+- unknown:  {}
+
+Always include the "english" field with a brief English summary of the command, regardless of intent.
+"""
+
+
+def _read_text(args: argparse.Namespace) -> str:
+    pieces: list[str] = []
+    if not sys.stdin.isatty():
+        piped = sys.stdin.read().strip()
+        if piped:
+            pieces.append(piped)
+    if args.text:
+        pieces.append(args.text)
+    return "\n\n".join(pieces).strip()
+
+
+def _parse_json(raw: str) -> dict:
+    """Best-effort JSON extraction: try direct parse, then strip code fences,
+    then try to find the first {...} block."""
+    raw = raw.strip()
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        pass
+
+    # Strip ```json ... ``` fences if present
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].startswith("```"):
+            lines = lines[:-1]
+        try:
+            return json.loads("\n".join(lines))
+        except json.JSONDecodeError:
+            pass
+
+    # Find first balanced JSON object
+    start = raw.find("{")
+    if start >= 0:
+        depth = 0
+        for i, ch in enumerate(raw[start:], start):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    candidate = raw[start : i + 1]
+                    try:
+                        return json.loads(candidate)
+                    except json.JSONDecodeError:
+                        break
+
+    raise ValueError(f"Could not extract valid JSON from LLM output: {raw[:200]}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="localai-intent",
+        description="Classify a voice command into structured JSON intent. Pipeable.",
+    )
+    parser.add_argument("text", nargs="?", default="", help="Input text. Default: stdin.")
+    parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON (default: minified)")
+    parser.add_argument("--model", default=None, help="Override LLM model path")
+    parser.add_argument("--system", default=None, help="Override the intent system prompt")
+    args = parser.parse_args()
+
+    text = _read_text(args)
+    if not text:
+        print("Error: no input (use argument or pipe to stdin).", file=sys.stderr)
+        return 1
+
+    config = load_config()
+    if args.model:
+        config.models.llm_model = args.model
+
+    # Server fast-path
+    from localai.client import get_server_url
+    server = get_server_url()
+    if server and not args.model:
+        print(f"Using server {server}...", file=sys.stderr)
+        from localai import client
+        try:
+            result = client.intent(server, text, system=args.system)
+        except Exception as exc:
+            print(f"Server call failed: {exc}", file=sys.stderr)
+            return 1
+        if args.pretty:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+        return 0
+
+    if not config.models.llm_model:
+        print("Error: no LLM configured. Set models.llm_model in config or pass --model.", file=sys.stderr)
+        return 1
+
+    # Inject current date so the LLM produces valid future ISO timestamps
+    now = datetime.now().astimezone()
+    date_context = f"\n\nCurrent date and time (use this for relative times like 'tomorrow', 'next week'): {now.isoformat()}\n"
+    system_prompt = (args.system or INTENT_SYSTEM_PROMPT) + date_context
+
+    print(f"Loading LLM...", file=sys.stderr)
+    llm = LLMInference(config.models)
+    try:
+        llm.load()
+    except Exception as exc:
+        print(f"Failed to load LLM: {exc}", file=sys.stderr)
+        return 1
+
+    print("Classifying intent...", file=sys.stderr)
+    try:
+        # Bypass LLMInference.generate's defaults to use temperature=0, larger max_tokens
+        response = llm._model.create_chat_completion(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": text},
+            ],
+            max_tokens=400,
+            temperature=0.0,
+        )
+        raw = response["choices"][0]["message"]["content"]
+    except Exception as exc:
+        print(f"LLM generation failed: {exc}", file=sys.stderr)
+        return 1
+
+    # Parse + validate
+    try:
+        result = _parse_json(raw)
+    except ValueError as exc:
+        print(f"Warning: {exc}", file=sys.stderr)
+        result = {"intent": "unknown", "english": text, "params": {}, "_raw_llm": raw}
+
+    # Ensure required fields
+    result.setdefault("intent", "unknown")
+    result.setdefault("english", text)
+    result.setdefault("params", {})
+
+    if args.pretty:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

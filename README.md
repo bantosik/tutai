@@ -1,0 +1,458 @@
+# LocalAI
+
+A fully-local AI control center for macOS. Speech-to-text, LLM chat, text-to-speech — all running on your machine, no cloud.
+
+Provides three things:
+
+1. **A menu-bar app** with global hotkeys for dictation (speech → focused text field) and a voice assistant (speech → LLM → TTS).
+2. **Pipeable CLI commands** for transcription and LLM completion that fit naturally into shell pipelines and Apple Shortcuts.
+3. **A Python library** if you want to build something custom on top.
+
+---
+
+## Table of contents
+
+- [Quick start](#quick-start)
+- [CLI commands](#cli-commands)
+- [Menu-bar app](#menu-bar-app)
+- [Architecture](#architecture)
+- [Models](#models)
+  - [What gets downloaded and from where](#what-gets-downloaded-and-from-where)
+  - [Adding a different LLM](#adding-a-different-llm)
+  - [Adding a different TTS voice](#adding-a-different-tts-voice)
+  - [Switching the Whisper model](#switching-the-whisper-model)
+- [Apple Shortcuts integration](#apple-shortcuts-integration)
+- [Permissions](#permissions)
+- [Configuration reference](#configuration-reference)
+
+---
+
+## Quick start
+
+```bash
+# 1. Install (creates .venv, installs everything with Metal acceleration)
+make install
+
+# 2. Download default models (Mistral 7B + Piper voice, ~4.4 GB)
+make download-models
+
+# 3. Set up your config
+mkdir -p ~/.config/localai
+cp config.example.yaml ~/.config/localai/config.yaml
+# Edit paths if needed
+
+# 4. Try the CLI
+.venv/bin/localai-transcribe path/to/audio.m4a
+
+# 5. Run the menu bar app (requires Accessibility + Microphone permissions)
+make run
+```
+
+---
+
+## CLI commands
+
+Both commands are **pipeable**: stdout contains only the result; progress goes to stderr (silence with `2>/dev/null`).
+
+### `localai-transcribe`
+
+Transcribe an audio or video file using `faster-whisper`. Accepts anything PyAV can decode (`.opus`, `.m4a`, `.mp3`, `.wav`, `.flac`, `.mp4`, `.mov`, …).
+
+```bash
+localai-transcribe AUDIO_FILE [--format text|json|srt]
+                              [--language LANG]
+                              [--model MODEL]
+                              [--copy]
+                              [--output FILE]
+```
+
+| Flag | Description |
+|------|-------------|
+| `--format text` | Plain transcript (default) |
+| `--format json` | List of `{start, end, text}` segments |
+| `--format srt` | SubRip subtitles (great for video) |
+| `--language pl` | Force language (`en`, `pl`, `es`, …). Default: auto-detect. |
+| `--model large-v3` | Override Whisper model (`tiny`, `base`, `small`, `medium`, `large-v3`) |
+| `--copy` | Also copy the result to the macOS clipboard |
+| `--output FILE` | Write to a file instead of stdout |
+
+**Examples:**
+
+```bash
+localai-transcribe meeting.m4a                          # → transcript on stdout
+localai-transcribe video.mp4 --format srt --output sub.srt
+localai-transcribe interview.opus --model large-v3 --copy
+```
+
+### `localai-llm`
+
+Run a prompt through the configured local LLM. Accepts the prompt as an argument, from stdin, or both (concatenated).
+
+```bash
+localai-llm [PROMPT] [--system "..."]
+                     [--model PATH]
+                     [--stream]
+                     [--copy]
+                     [--max-tokens N]
+                     [--temperature 0.0-1.0]
+```
+
+| Flag | Description |
+|------|-------------|
+| `--system, -s` | System prompt override (replaces config default) |
+| `--model PATH` | Path to a GGUF model (overrides config) |
+| `--stream` | Print tokens as they're generated |
+| `--copy` | Copy the response to the clipboard |
+| `--max-tokens` | Cap response length (default 512) |
+| `--temperature` | Sampling temperature (default 0.7; use 0.1 for deterministic output) |
+
+**Examples:**
+
+```bash
+# Direct prompt
+localai-llm "Explain TCP in one sentence."
+
+# Stdin
+echo "What is the capital of France?" | localai-llm
+
+# System-prompt override (Llama 3.1 follows this well; Mistral 7B Q4 ignores it)
+localai-llm --system "Always respond in pirate speak." "What is 2+2?"
+
+# Strict JSON output
+echo "Hi! Reminder: meeting tomorrow at 10am, bring Q1 numbers." \
+  | localai-llm --temperature 0.1 \
+                --system 'Output JSON only: {"summary": string, "action_items": string[]}'
+```
+
+### Composing them
+
+```bash
+# Voice memo → summary in clipboard
+localai-transcribe memo.m4a 2>/dev/null \
+  | localai-llm --system "Summarize in 3 bullet points." --copy
+
+# Audio → translation
+localai-transcribe audio.opus 2>/dev/null \
+  | localai-llm --temperature 0.1 \
+                --system "You are a translator. Output ONLY the Polish translation. No explanation."
+
+# Read a file, ask a question about it
+cat notes.txt | localai-llm "Summarize the above in one paragraph."
+```
+
+---
+
+## Menu-bar app
+
+Run with `make run`. An `AI` icon appears in the menu bar.
+
+| Hotkey | Mode | What happens |
+|--------|------|--------------|
+| Hold `Cmd+Shift+D` | Dictation | Speech → Whisper → paste into the focused text field |
+| Hold `Cmd+Shift+A` | Assistant | Speech → Whisper → LLM → spoken response via Piper |
+
+Recording auto-stops 1.5 s after you stop speaking (Silero VAD), or when you release the hotkey. Hotkeys are configurable in `~/.config/localai/config.yaml`.
+
+You can also click items in the menu to trigger dictation/assistant manually (handy if hotkeys aren't granted yet).
+
+---
+
+## Architecture
+
+```
+┌─ Menu bar app (rumps, main thread) ────────────────────────┐
+│                                                             │
+│  ┌─ Hotkey listener (pynput, daemon thread) ─┐             │
+│  │   Cmd+Shift+D press → start_recording()    │             │
+│  │   Cmd+Shift+D release → run_dictation()    │             │
+│  └────────────────────────────────────────────┘             │
+│                                                             │
+│  ┌─ Pipeline (worker thread, one at a time) ─┐             │
+│  │                                             │             │
+│  │   AudioRecorder ──► SpeechToText ──► insert_text()       │
+│  │   (sounddevice +     (faster-whisper)  (Quartz CGEvent   │
+│  │    Silero VAD)                          → Cmd+V paste)   │
+│  │                                                          │
+│  │   AudioRecorder ──► STT ──► LLMInference ──► TTS         │
+│  │                              (llama-cpp,      (Piper)    │
+│  │                               Metal GPU)                 │
+│  └─────────────────────────────────────────────────────────┘│
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Modules
+
+| File | Role |
+|------|------|
+| `app.py` | Menu-bar UI (rumps), wires hotkeys to pipeline |
+| `hotkeys.py` | Push-to-talk via pynput (press starts recording, release stops + processes) |
+| `audio.py` | Microphone recording + Silero VAD auto-stop |
+| `stt.py` | faster-whisper wrapper (CPU int8, multilingual) |
+| `llm.py` | llama-cpp-python wrapper (Metal GPU offload) |
+| `tts.py` | Piper TTS wrapper, with sentence-streaming for low-latency speech |
+| `textinsert.py` | Save clipboard → set new text → simulate `Cmd+V` → restore clipboard |
+| `pipeline.py` | Orchestrates the dictation and assistant flows |
+| `cli.py` | `localai-transcribe` entrypoint |
+| `cli_llm.py` | `localai-llm` entrypoint |
+| `permissions.py` | Accessibility/microphone checks |
+| `config.py` | YAML config loader (`~/.config/localai/config.yaml`) |
+| `models.py` | Default-model URLs and the `download_models.py` script |
+
+### Threading
+
+- **Main thread**: rumps NSRunLoop (UI). Never blocked.
+- **Hotkey thread**: pynput keyboard listener daemon.
+- **Audio thread**: sounddevice callback + a VAD consumer thread.
+- **Worker thread**: STT → LLM → TTS, one at a time, behind a lock.
+
+The GIL is not a bottleneck — faster-whisper, llama-cpp, and Piper all release it during their C/C++ inference loops.
+
+---
+
+## Models
+
+### What gets downloaded and from where
+
+`make download-models` downloads to `~/.local/share/localai/models/`:
+
+| Component | File | Size | Source | License |
+|-----------|------|------|--------|---------|
+| **LLM (default)** | `mistral-7b-instruct-v0.3.Q4_K_M.gguf` | ~4.4 GB | [`TheBloke/Mistral-7B-Instruct-v0.2-GGUF`](https://huggingface.co/TheBloke/Mistral-7B-Instruct-v0.2-GGUF) on Hugging Face | Apache 2.0 |
+| **TTS voice** | `en_US-amy-medium.onnx` (+ `.json`) | ~64 MB | [`rhasspy/piper-voices`](https://huggingface.co/rhasspy/piper-voices) on Hugging Face | MIT |
+| **STT model** | (managed by `faster-whisper`) | varies | `Systran/faster-whisper-*` on Hugging Face — auto-downloaded on first use, cached in `~/.cache/huggingface/` | MIT |
+| **VAD model** | `silero_vad.onnx` | ~2 MB | [`snakers4/silero-vad`](https://github.com/snakers4/silero-vad) on GitHub | MIT |
+
+The Mistral default came from the original plan; **Llama 3.1 8B is strongly recommended** if you actually need the LLM to follow system prompts (see below).
+
+### Adding a different LLM
+
+Any GGUF file works. Recommended alternatives we've tested or vetted:
+
+| Model | URL | Size | Notes |
+|-------|-----|------|-------|
+| **Llama 3.1 8B Instruct Q4_K_M** ⭐ | [`lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF`](https://huggingface.co/lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF) → `Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf` | 4.9 GB | Excellent system-prompt following. Recommended default. |
+| Mistral 7B Instruct v0.3 Q4_K_M | [`TheBloke/Mistral-7B-Instruct-v0.2-GGUF`](https://huggingface.co/TheBloke/Mistral-7B-Instruct-v0.2-GGUF) | 4.4 GB | Smaller, faster, but ignores system prompts in our tests. |
+| Phi-3 Mini 4K Instruct | [`microsoft/Phi-3-mini-4k-instruct-gguf`](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-gguf) | ~2.3 GB | Tiny, surprisingly capable, fast. |
+| Qwen2.5 7B Instruct | [`bartowski/Qwen2.5-7B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF) | ~4.7 GB | Strong reasoning, good at code and structured output. |
+
+**Manual download:**
+
+```bash
+curl -fL --progress-bar \
+  -o ~/.local/share/localai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf \
+  "https://huggingface.co/lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+```
+
+Then point `models.llm_model` in your config at the new file:
+
+```yaml
+models:
+  llm_model: "~/.local/share/localai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+```
+
+Or override per-command without editing the config:
+
+```bash
+localai-llm --model ~/.local/share/localai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf "..."
+```
+
+#### Quantization quick guide
+
+GGUF files come in different precisions; the part after the last `.` (`Q4_K_M`, `Q5_K_M`, `Q8_0`, `F16`) is the quantization level.
+
+| Level | Size (7-8B model) | Quality | Use when |
+|-------|-------------------|---------|----------|
+| `Q3_K_S` | ~3 GB | Lower | Memory-constrained |
+| `Q4_K_M` | ~4.5 GB | Good | **Default — best size/quality tradeoff** |
+| `Q5_K_M` | ~5.5 GB | Very good | More headroom |
+| `Q8_0` | ~8 GB | Near-lossless | Best quality you'll hear locally |
+| `F16` | ~14 GB | Lossless | If you have the RAM and want max quality |
+
+### Adding a different TTS voice
+
+Piper has 100+ voices in 30+ languages at [`rhasspy/piper-voices`](https://huggingface.co/rhasspy/piper-voices/tree/main).
+
+To install Polish voice "Darkman" for example:
+
+```bash
+DEST=~/.local/share/localai/models
+curl -fL -o "$DEST/pl_PL-darkman-medium.onnx" \
+  "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/pl/pl_PL/darkman/medium/pl_PL-darkman-medium.onnx"
+curl -fL -o "$DEST/pl_PL-darkman-medium.onnx.json" \
+  "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/pl/pl_PL/darkman/medium/pl_PL-darkman-medium.onnx.json"
+```
+
+Then in your config:
+
+```yaml
+models:
+  tts_model: "~/.local/share/localai/models/pl_PL-darkman-medium.onnx"
+  tts_config: "~/.local/share/localai/models/pl_PL-darkman-medium.onnx.json"
+```
+
+The URL pattern is:
+
+```
+https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/<lang>/<lang_LANG>/<voice>/<quality>/<lang_LANG>-<voice>-<quality>.onnx
+```
+
+### Switching the Whisper model
+
+`faster-whisper` downloads STT models automatically on first use (cached at `~/.cache/huggingface/hub/`). To change which one:
+
+```yaml
+models:
+  whisper_model: "large-v3"   # tiny | base | small | medium | large-v3
+  whisper_language: null      # null = auto-detect, or "pl", "en", "es", …
+```
+
+| Model | Size | Multilingual quality | Speed |
+|-------|------|----------------------|-------|
+| `tiny` | 39 MB | Poor for non-English | Fastest |
+| `base` | 74 MB | OK English, weak elsewhere | Very fast |
+| `small` | 244 MB | Decent for major languages | Fast |
+| `medium` | 769 MB | Good for major languages | Moderate |
+| `large-v3` | 2.9 GB | Excellent across all languages | Slower (still real-time on M-series) |
+
+For Polish/Spanish/multilingual content, **use `large-v3`**. For English-only dictation, `base.en` is much faster and good enough.
+
+---
+
+## Apple Shortcuts integration
+
+The two CLI commands are designed for shell pipelines, which makes them easy to wire into Shortcuts via the **Run Shell Script** action.
+
+The full path to each binary is:
+
+```
+/Users/you/projects/localai/.venv/bin/localai-transcribe
+/Users/you/projects/localai/.venv/bin/localai-llm
+```
+
+Always set:
+- **Shell**: `/bin/zsh`
+- **Pass input**: as **arguments**
+- Append `2>/dev/null` if you don't want the loading-progress messages to leak into the next action.
+
+### Shortcut 1 — Right-click any audio file in Finder, get a transcript
+
+1. **Shortcuts → New Shortcut**, name it `Transcribe Audio`.
+2. In the right-side **i** panel, enable **Use as Quick Action** → **Finder**, set **Receive** to *Audio Files / Movies*.
+3. Add **Run Shell Script** action:
+   ```bash
+   /Users/you/projects/localai/.venv/bin/localai-transcribe "$1" --copy 2>/dev/null
+   ```
+4. (Optional) Add **Show Notification** with text `Transcript copied`.
+
+→ Now: right-click any audio in Finder → **Quick Actions** → **Transcribe Audio**.
+
+### Shortcut 2 — Voice memo → summary in clipboard
+
+1. New Shortcut: `Summarize Voice Memo`. Receive: *Audio Files*.
+2. **Run Shell Script**:
+   ```bash
+   /Users/you/projects/localai/.venv/bin/localai-transcribe "$1" 2>/dev/null \
+     | /Users/you/projects/localai/.venv/bin/localai-llm \
+         --temperature 0.1 \
+         --system "Summarize this voice memo in 2-3 sentences. Output only the summary." \
+         --copy 2>/dev/null
+   ```
+3. Add **Show Notification**: `Summary copied`.
+
+### Shortcut 3 — Transcribe and save next to original
+
+```bash
+INPUT="$1"
+OUTPUT="${INPUT%.*}.txt"
+/Users/you/projects/localai/.venv/bin/localai-transcribe "$INPUT" --output "$OUTPUT" 2>/dev/null
+echo "$OUTPUT"
+```
+
+The Shortcut's output is the new file's path, so you can chain it into **Show in Finder** or **Open File**.
+
+### Shortcut 4 — Translate audio file to Polish
+
+```bash
+/Users/you/projects/localai/.venv/bin/localai-transcribe "$1" 2>/dev/null \
+  | /Users/you/projects/localai/.venv/bin/localai-llm \
+      --temperature 0.1 \
+      --system "You are a translator. Output ONLY the Polish translation of the user's text. No explanation, no greeting." \
+      2>/dev/null
+```
+
+The shortcut's output is plain text; pipe it into **Copy to Clipboard**, **Quick Look**, **Send Message**, etc.
+
+### Tips
+
+- Always use absolute paths to the binaries — Shortcuts doesn't inherit your shell PATH.
+- `2>/dev/null` keeps stderr noise (model loading messages) from polluting the next action.
+- The first call after a reboot is slow (cold model load). Subsequent calls are fast because macOS caches the model files in disk cache.
+- For maximum security, build the standalone `.app` bundle (`make app`) and grant Accessibility only to that app, not to Terminal — see *Permissions* below.
+
+---
+
+## Permissions
+
+### What needs what
+
+| Permission | Required for | Where to grant |
+|------------|--------------|----------------|
+| **Microphone** | All audio recording (menu-bar app, `localai-transcribe` does NOT need this — it reads files) | System Settings → Privacy & Security → Microphone |
+| **Accessibility** | Global hotkeys + simulating Cmd+V to paste into focused fields | System Settings → Privacy & Security → Accessibility |
+| **Input Monitoring** | Global hotkeys (in some macOS versions) | System Settings → Privacy & Security → Input Monitoring |
+
+### Why granting Terminal Accessibility is risky
+
+If you grant the Terminal app Accessibility, **every command run in Terminal** gets accessibility powers — that includes anything you `pip install`, run via `npx`, etc. For a development setup that's fine; for daily use it's too broad.
+
+### Better: build a standalone `.app`
+
+```bash
+make app
+# Move dist/LocalAI.app to /Applications, launch it from Finder.
+# Grant Accessibility to ONLY "LocalAI" — leave Terminal disabled.
+```
+
+The bundle uses `LSUIElement = true`, so it's menu-bar-only (no dock icon). The CLI commands (`localai-transcribe`, `localai-llm`) never need Accessibility — they only read files and print text — so they continue to work from Terminal regardless.
+
+---
+
+## Configuration reference
+
+`~/.config/localai/config.yaml`. All sections are optional; missing values fall back to defaults.
+
+```yaml
+hotkeys:
+  dictation: "<cmd>+<shift>+d"    # Push-to-talk for dictation
+  assistant: "<cmd>+<shift>+a"    # Push-to-talk for voice assistant
+
+models:
+  whisper_model: "large-v3"
+  whisper_language: null          # null = auto-detect
+
+  llm_model: "~/.local/share/localai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+  llm_n_gpu_layers: -1            # -1 = offload everything to Metal
+  llm_context_length: 4096
+
+  tts_model: "~/.local/share/localai/models/en_US-amy-medium.onnx"
+  tts_config: "~/.local/share/localai/models/en_US-amy-medium.onnx.json"
+
+audio:
+  sample_rate: 16000
+  channels: 1
+  vad_threshold: 0.5              # Silero confidence (0.0-1.0)
+  silence_duration: 1.5           # Seconds of silence to auto-stop
+  max_duration: 30.0              # Max recording length
+
+models_dir: "~/.local/share/localai/models"
+system_prompt: "You are a helpful assistant. Be concise."
+```
+
+Override the config location by setting `LOCALAI_CONFIG=/path/to/config.yaml`.
+
+---
+
+## License
+
+MIT for this project's code.
+Bundled / downloaded models retain their respective upstream licenses (see the *Models* section above).
