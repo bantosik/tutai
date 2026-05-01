@@ -76,6 +76,13 @@ def _main() -> int:
         help="Whisper model name (overrides config). E.g. 'tiny', 'base', 'small', 'large-v3'.",
     )
     parser.add_argument(
+        "--backend",
+        choices=["faster", "mlx"],
+        default=None,
+        help="Whisper backend (overrides config). 'faster' = faster-whisper (CPU int8); "
+             "'mlx' = mlx-whisper (Apple Silicon Metal/ANE, much faster on M-series).",
+    )
+    parser.add_argument(
         "--copy",
         action="store_true",
         help="Copy transcription to clipboard (in addition to stdout/file).",
@@ -100,7 +107,13 @@ def _main() -> int:
         from localai import client
         try:
             with measure("cli.transcribe.server_call"):
-                output = client.transcribe(server, args.audio_file, language=args.language)
+                output = client.transcribe(
+                    server,
+                    args.audio_file,
+                    language=args.language,
+                    model=args.model,
+                    backend=args.backend,
+                )
         except Exception as exc:
             print(f"Server call failed: {exc}", file=sys.stderr)
             return 1
@@ -111,6 +124,8 @@ def _main() -> int:
             config.models.whisper_model = args.model
         if args.language:
             config.models.whisper_language = args.language
+        if args.backend:
+            config.models.whisper_backend = args.backend
 
         print(f"Loading model '{config.models.whisper_model}'...", file=sys.stderr)
         stt = SpeechToText(config.models)

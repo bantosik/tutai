@@ -28,6 +28,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
+# Apple Silicon Metal/ANE backend for Whisper. ~3-5x faster than the default
+# faster-whisper CPU path on M-series. Requires ffmpeg in PATH at runtime.
+# Enable with `whisper_backend: "mlx"` in config or `--backend mlx` in the CLI.
+mlx = ["mlx-whisper>=0.4.0"]
 
 [project.scripts]
 localai = "localai.__main__:main"

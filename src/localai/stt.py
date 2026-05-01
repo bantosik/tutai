@@ -1,4 +1,14 @@
-"""Speech-to-text using faster-whisper."""
+"""Speech-to-text. Public `SpeechToText` dispatches to a backend.
+
+Backends:
+- "faster" → faster-whisper (CPU int8). Default. Cross-platform.
+- "mlx"    → mlx-whisper (Apple Silicon Metal + ANE via MLX). Faster on M-series.
+
+Pick via `models.whisper_backend` in config (default "faster"). Both backends
+implement the same `load() / transcribe() / transcribe_with_segments()` interface
+and emit `[timing] stt.load` and `[timing] stt.transcribe` lines tagged with
+`backend=<name>` so you can A/B them on the same audio.
+"""
 
 from __future__ import annotations
 
@@ -10,18 +20,19 @@ from localai.config import ModelConfig
 from localai.timing import measure
 
 
-class SpeechToText:
-    """Wrapper around faster-whisper for local speech transcription."""
+class _FasterBackend:
+    """faster-whisper (CPU int8). The original backend."""
+
+    name = "faster"
 
     def __init__(self, config: ModelConfig) -> None:
         self._config = config
         self._model = None
 
     def load(self) -> None:
-        """Load the faster-whisper model."""
         from faster_whisper import WhisperModel
 
-        with measure("stt.load", model=self._config.whisper_model):
+        with measure("stt.load", model=self._config.whisper_model, backend=self.name):
             self._model = WhisperModel(
                 self._config.whisper_model,
                 device="cpu",
@@ -29,33 +40,17 @@ class SpeechToText:
             )
 
     def transcribe(self, audio: np.ndarray | str | Path) -> str:
-        """Transcribe audio to text.
-
-        Args:
-            audio: A float32 numpy array (16kHz mono) or a path to an
-                audio/video file (anything PyAV can decode: m4a, mp3, wav,
-                mp4, mov, etc.).
-
-        Returns:
-            Transcribed text string.
-        """
         if self._model is None:
             raise RuntimeError("Model not loaded. Call load() first.")
-
-        # Convert Path to str — faster-whisper accepts str paths
         if isinstance(audio, Path):
             audio = str(audio)
-        elif isinstance(audio, np.ndarray) and len(audio) == 0:
-            return ""
-
-        with measure("stt.transcribe") as m:
+        with measure("stt.transcribe", backend=self.name) as m:
             segments, info = self._model.transcribe(
                 audio,
                 beam_size=5,
-                language=self._config.whisper_language,  # None = auto-detect
+                language=self._config.whisper_language,
                 vad_filter=True,
             )
-            # Force generator to materialize so timing covers actual inference.
             seg_list = list(segments)
             text = " ".join(seg.text for seg in seg_list).strip()
             m["chars"] = len(text)
@@ -65,14 +60,11 @@ class SpeechToText:
         return text
 
     def transcribe_with_segments(self, audio: np.ndarray | str | Path) -> list[dict]:
-        """Transcribe and return segments with timestamps."""
         if self._model is None:
             raise RuntimeError("Model not loaded. Call load() first.")
-
         if isinstance(audio, Path):
             audio = str(audio)
-
-        with measure("stt.transcribe") as m:
+        with measure("stt.transcribe", backend=self.name) as m:
             segments, info = self._model.transcribe(
                 audio,
                 beam_size=5,
@@ -91,3 +83,44 @@ class SpeechToText:
     @property
     def is_loaded(self) -> bool:
         return self._model is not None
+
+
+class SpeechToText:
+    """Public interface. Dispatches to the configured backend."""
+
+    def __init__(self, config: ModelConfig) -> None:
+        self._config = config
+        backend_name = (getattr(config, "whisper_backend", "faster") or "faster").lower()
+        if backend_name == "mlx":
+            # Imported lazily so faster-whisper users don't pay the mlx import cost.
+            from localai.stt_mlx import MlxBackend
+            self._impl = MlxBackend(config)
+        elif backend_name == "faster":
+            self._impl = _FasterBackend(config)
+        else:
+            raise ValueError(
+                f"Unknown whisper_backend {backend_name!r}; expected 'faster' or 'mlx'"
+            )
+
+    @property
+    def backend(self) -> str:
+        return self._impl.name
+
+    def load(self) -> None:
+        self._impl.load()
+
+    def transcribe(self, audio: np.ndarray | str | Path) -> str:
+        # Empty-array guard — both backends would otherwise hit the spectrogram
+        # path with zero-length input and either crash or do useless work.
+        if isinstance(audio, np.ndarray) and len(audio) == 0:
+            return ""
+        return self._impl.transcribe(audio)
+
+    def transcribe_with_segments(self, audio: np.ndarray | str | Path) -> list[dict]:
+        if isinstance(audio, np.ndarray) and len(audio) == 0:
+            return []
+        return self._impl.transcribe_with_segments(audio)
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._impl.is_loaded

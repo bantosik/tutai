@@ -32,10 +32,27 @@ def health(url: str) -> dict[str, Any]:
         return r.json()
 
 
-def transcribe(url: str, audio_path: str | Path, language: str | None = None) -> str:
+def transcribe(
+    url: str,
+    audio_path: str | Path,
+    language: str | None = None,
+    model: str | None = None,
+    backend: str | None = None,
+) -> str:
+    """Send audio to /transcribe. Optional `model` and `backend` overrides
+    let the caller pick a specific (backend, model) variant per request —
+    the server keeps each variant loaded once and reuses it on subsequent
+    calls, so different Shortcuts can have different defaults without
+    reloading."""
     with _client(url) as c, open(audio_path, "rb") as f:
         files = {"audio": (Path(audio_path).name, f, "application/octet-stream")}
-        data = {"language": language} if language else {}
+        data: dict[str, Any] = {}
+        if language:
+            data["language"] = language
+        if model:
+            data["model"] = model
+        if backend:
+            data["backend"] = backend
         r = c.post("/transcribe", files=files, data=data)
         r.raise_for_status()
         return r.json()["text"]

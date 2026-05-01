@@ -19,6 +19,9 @@ class HotkeyConfig:
 class ModelConfig:
     whisper_model: str = "base"
     whisper_language: str | None = None  # None = auto-detect
+    # Backend for Whisper: "faster" (faster-whisper, CPU int8) or "mlx"
+    # (mlx-whisper, Apple Silicon Metal/ANE). Default keeps existing behaviour.
+    whisper_backend: str = "faster"
     llm_model: str = ""
     llm_n_gpu_layers: int = -1  # -1 = offload all layers to Metal
     llm_context_length: int = 4096
