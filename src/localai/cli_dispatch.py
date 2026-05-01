@@ -19,25 +19,73 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import shlex
 import subprocess
 import sys
 from typing import Any
 
 
+# Forensic log for every dispatcher invocation. Append-only so multiple Shortcut
+# runs leave a trail. Survives reboot if you put it under ~/Library/Logs/, but
+# /tmp is fine for active debugging and matches where the server logs live.
+_DISPATCH_LOG_PATH = "/tmp/localai-dispatch.log"
+_dispatch_logger = logging.getLogger("localai.dispatch")
+_dispatch_logger.setLevel(logging.INFO)
+if not _dispatch_logger.handlers:
+    try:
+        _h = logging.FileHandler(_DISPATCH_LOG_PATH)
+        _h.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        _dispatch_logger.addHandler(_h)
+    except Exception:
+        # Logging must never break dispatch — silently fall back to no-op.
+        _dispatch_logger.addHandler(logging.NullHandler())
+_dispatch_logger.propagate = False  # don't leak to root → stderr → Shortcut log
+
+
 def _osa(script: str) -> tuple[int, str, str]:
-    """Run AppleScript via osascript. Returns (returncode, stdout, stderr)."""
+    """Run AppleScript via osascript. Returns (returncode, stdout, stderr).
+    Every call is logged so you can reconstruct exactly what was attempted
+    even when the caller (e.g. a Shortcut) discards stderr."""
     proc = subprocess.run(
         ["osascript", "-e", script],
         capture_output=True,
         text=True,
     )
-    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    rc, out, err = proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    snippet = " ⏎ ".join(line.strip() for line in script.splitlines() if line.strip())
+    _dispatch_logger.info(
+        "osascript rc=%d script=%s | stdout=%r | stderr=%r",
+        rc, snippet[:400], out[:200], err[:600],
+    )
+    return rc, out, err
 
 
 def _osa_quote(s: str) -> str:
     """Escape a string for safe embedding in an AppleScript double-quoted literal."""
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def _str_param(params: dict, key: str, default: str = "") -> str:
+    """Coerce a param to str, treating JSON `null` (Python None) as missing.
+    The LLM frequently emits `"key": null` for unknown fields, which would
+    otherwise become the literal string 'None' (creating notes named 'None',
+    sending to recipient 'None', etc.)."""
+    val = params.get(key)
+    return default if val is None else str(val)
+
+
+def _int_param(params: dict, key: str, default: int) -> int:
+    """Coerce a param to int, treating None / empty / non-numeric as missing.
+    Critical for fields like duration_minutes where the LLM sometimes emits
+    `null` instead of a number — `int(None)` raises TypeError."""
+    val = params.get(key)
+    if val is None or val == "":
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
 
 
 def _notify(title: str, message: str = "") -> None:
@@ -65,8 +113,8 @@ def _shortcut_run(name: str, input_text: str = "") -> tuple[int, str]:
 # ─── Intent handlers ───────────────────────────────────────────────────────
 
 def handle_note(params: dict[str, Any]) -> str:
-    title = str(params.get("title", "Note"))
-    body = str(params.get("body", ""))
+    title = _str_param(params, "title", "Note")
+    body = _str_param(params, "body", "")
     script = f'''
     tell application "Notes"
         make new note with properties {{name:"{_osa_quote(title)}", body:"<h2>{_osa_quote(title)}</h2><p>{_osa_quote(body)}</p>"}}
@@ -104,7 +152,7 @@ end buildDate
 
 
 def handle_reminder(params: dict[str, Any]) -> str:
-    title = str(params.get("title", "Reminder"))
+    title = _str_param(params, "title", "Reminder")
     when = params.get("datetime")
     dt = None
     if when and isinstance(when, str):
@@ -131,11 +179,61 @@ def handle_reminder(params: dict[str, Any]) -> str:
     return f"Reminder set: {title}" + (f" @ {when}" if when else "")
 
 
+_CAL_NAMES_CACHE: list[str] | None = None
+
+
+def _list_calendar_names() -> list[str]:
+    """Cached read of every Apple Calendar name. Used for fuzzy match + diagnostics."""
+    global _CAL_NAMES_CACHE
+    if _CAL_NAMES_CACHE is not None:
+        return _CAL_NAMES_CACHE
+    rc, out, _ = _osa('tell application "Calendar" to get name of every calendar')
+    if rc != 0:
+        _CAL_NAMES_CACHE = []
+    else:
+        _CAL_NAMES_CACHE = [n.strip() for n in out.split(",") if n.strip()]
+    return _CAL_NAMES_CACHE
+
+
+def _normalize(name: str) -> str:
+    """Normalize a calendar name for fuzzy matching: lowercase, strip whitespace,
+    treat 'plus' and '+' as equivalent. Tolerates Whisper / LLM phrasing drift."""
+    s = name.strip().lower()
+    s = s.replace("+", " plus ")
+    s = " ".join(s.split())  # collapse repeated whitespace
+    return s
+
+
+def _resolve_calendar(requested: str) -> str | None:
+    """Try to match `requested` to one of the user's calendars.
+    Returns the canonical name (with original casing/whitespace) or None.
+    Strategy: exact → normalized exact → normalized prefix."""
+    cals = _list_calendar_names()
+    if not cals:
+        return requested  # fall through; AppleScript will error and we'll show
+    if requested in cals:
+        return requested
+    target = _normalize(requested)
+    norm_map = {_normalize(c): c for c in cals}
+    if target in norm_map:
+        return norm_map[target]
+    # Prefix match — "Tango" → "Tango + ćwiczenia"
+    candidates = [orig for norm, orig in norm_map.items() if norm.startswith(target)]
+    if len(candidates) == 1:
+        return candidates[0]
+    # Substring contains — last-ditch
+    candidates = [orig for norm, orig in norm_map.items() if target in norm]
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
 def handle_calendar(params: dict[str, Any]) -> str:
-    title = str(params.get("title", "Event"))
+    title = _str_param(params, "title", "Event")
     when = params.get("datetime")
-    duration = int(params.get("duration_minutes", 60))
-    location = str(params.get("location") or "")
+    duration = _int_param(params, "duration_minutes", 60)
+    location = _str_param(params, "location", "")
+    calendar_name = _str_param(params, "calendar", "")
 
     if not when:
         raise RuntimeError("Calendar event requires a datetime")
@@ -145,10 +243,27 @@ def handle_calendar(params: dict[str, Any]) -> str:
     end = dt + timedelta(minutes=duration)
 
     loc_clause = f', location:"{_osa_quote(location)}"' if location else ""
+
+    # Resolve calendar name with tolerance for whitespace / "plus" vs "+" /
+    # case differences. The user's "Tango + ćwiczenia " has a trailing space;
+    # the LLM might emit "tango plus ćwiczenia" or just "Tango".
+    if calendar_name:
+        resolved = _resolve_calendar(calendar_name)
+        if resolved is None:
+            available = ", ".join(_list_calendar_names()[:15]) or "(none)"
+            raise RuntimeError(
+                f"Calendar '{calendar_name}' not found. Available: {available}"
+            )
+        cal_target = f'first calendar whose name is "{_osa_quote(resolved)}"'
+        target_label = resolved if resolved == calendar_name else f"{resolved!r} (matched from {calendar_name!r})"
+    else:
+        cal_target = "calendar 1"
+        target_label = "default"
+
     script = f'''
     {_BUILD_DATE_HANDLER}
     tell application "Calendar"
-        tell calendar 1
+        tell ({cal_target})
             make new event with properties {{summary:"{_osa_quote(title)}", start date:{_applescript_date_expr(dt)}, end date:{_applescript_date_expr(end)}{loc_clause}}}
         end tell
     end tell
@@ -156,12 +271,12 @@ def handle_calendar(params: dict[str, Any]) -> str:
     rc, out, err = _osa(script)
     if rc != 0:
         raise RuntimeError(f"Calendar failed: {err}")
-    return f"Event added: {title} on {dt.isoformat()}"
+    return f"Event added: {title} on {dt.isoformat()} ({duration}min, in {target_label})"
 
 
 def handle_message(params: dict[str, Any]) -> str:
-    recipient = str(params.get("recipient", ""))
-    body = str(params.get("body", ""))
+    recipient = _str_param(params, "recipient", "")
+    body = _str_param(params, "body", "")
     if not recipient or not body:
         raise RuntimeError("Message needs recipient and body")
     # Open Messages with prefilled chat — safer than auto-sending
@@ -190,9 +305,9 @@ def handle_message(params: dict[str, Any]) -> str:
 
 
 def handle_email(params: dict[str, Any]) -> str:
-    to = str(params.get("recipient", ""))
-    subject = str(params.get("subject", ""))
-    body = str(params.get("body", ""))
+    to = _str_param(params, "recipient", "")
+    subject = _str_param(params, "subject", "")
+    body = _str_param(params, "body", "")
     script = f'''
     tell application "Mail"
         set newMsg to make new outgoing message with properties {{subject:"{_osa_quote(subject)}", content:"{_osa_quote(body)}", visible:true}}
@@ -255,7 +370,7 @@ def _find_app_via_spotlight(query: str) -> str | None:
 
 
 def handle_open_app(params: dict[str, Any]) -> str:
-    app = str(params.get("app_name", "")).strip()
+    app = _str_param(params, "app_name", "").strip()
     if not app:
         raise RuntimeError("open_app needs app_name")
 
@@ -282,8 +397,8 @@ def handle_open_app(params: dict[str, Any]) -> str:
 
 
 def handle_search(params: dict[str, Any]) -> str:
-    query = str(params.get("query", ""))
-    engine = str(params.get("engine", "web")).lower()
+    query = _str_param(params, "query", "")
+    engine = _str_param(params, "engine", "web").lower()
     if engine == "spotlight":
         # Open Spotlight with the query
         script = f'''
@@ -302,8 +417,8 @@ def handle_search(params: dict[str, Any]) -> str:
 
 
 def handle_timer(params: dict[str, Any]) -> str:
-    seconds = int(params.get("duration_seconds", 0))
-    label = str(params.get("label") or "Timer")
+    seconds = _int_param(params, "duration_seconds", 0)
+    label = _str_param(params, "label", "Timer") or "Timer"
     if seconds <= 0:
         raise RuntimeError("Timer needs positive duration_seconds")
     # macOS doesn't expose system timers via AppleScript. Use shortcuts CLI
@@ -331,7 +446,7 @@ def handle_timer(params: dict[str, Any]) -> str:
 
 
 def handle_speak(params: dict[str, Any]) -> str:
-    text = str(params.get("text", ""))
+    text = _str_param(params, "text", "")
     _speak(text)
     return f"Spoke: {text}"
 
@@ -384,15 +499,21 @@ def main() -> int:
 
     print(f"Intent: {intent}", file=sys.stderr)
     print(f"English: {english}", file=sys.stderr)
+    _dispatch_logger.info(
+        "dispatch start intent=%s english=%r params=%s dry_run=%s",
+        intent, english, json.dumps(params, ensure_ascii=False), args.dry_run,
+    )
 
     if args.dry_run:
         print(f"DRY RUN — would dispatch {intent} with params={params}", file=sys.stderr)
+        _dispatch_logger.info("dispatch end status=dry_run")
         return 0
 
     handler = HANDLERS.get(intent)
     if handler is None:
         msg = handle_unknown(intent, english)
         print(msg)
+        _dispatch_logger.warning("dispatch end status=unknown_intent intent=%s", intent)
         return 2
 
     try:
@@ -400,11 +521,15 @@ def main() -> int:
     except Exception as exc:
         _notify("LocalAI: action failed", str(exc))
         print(f"Action failed: {exc}", file=sys.stderr)
+        _dispatch_logger.exception(
+            "dispatch end status=error intent=%s exc=%s", intent, exc
+        )
         return 1
 
     print(result)
     if not args.no_confirm:
         _notify("LocalAI", english or result)
+    _dispatch_logger.info("dispatch end status=ok intent=%s result=%r", intent, result)
     return 0
 
 

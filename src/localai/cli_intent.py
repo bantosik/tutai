@@ -67,7 +67,7 @@ Schema:
 Per-intent params:
 - note:     {"title": string, "body": string}              — body in source language
 - reminder: {"title": string, "datetime": "ISO8601" | null} — title in source language
-- calendar: {"title": string, "datetime": "ISO8601", "duration_minutes": int, "location": string | null}
+- calendar: {"title": string, "datetime": "ISO8601", "duration_minutes": int, "location": string | null, "calendar": string | null} — `calendar` is the name of a specific calendar (e.g. "Praca", "Work", "Family"); null if user did not name one, then default is used
 - message:  {"recipient": string, "body": string}          — body in source language
 - email:    {"recipient": string, "subject": string, "body": string} — subject+body in source language
 - timer:    {"duration_seconds": int, "label": string | null} — label in source language
@@ -80,6 +80,44 @@ Per-intent params:
 - unknown:  {}
 
 Always include the "english" field with a brief English summary of the command, regardless of intent.
+
+CALENDAR EXTRACTION — common pitfalls, follow these rules strictly:
+
+A) HOUR can follow a date word (jutro / dzisiaj / pojutrze / w sobotę / tomorrow)
+   WITHOUT preposition "o" / "at". A small integer (0-23) near a date word is
+   the hour. Default 00:00 (midnight) is ALMOST ALWAYS WRONG — only emit it if
+   the user explicitly said "o północy" / "midnight" / "00:00".
+
+   "jutro 14 spotkanie z księgowym"  → datetime "...T14:00:00"   NOT 00:00
+   "w sobotę 9 rano joga"            → "...T09:00:00"
+   "pojutrze 16:30 dentysta"         → "...T16:30:00"
+   "tomorrow 3pm coffee"             → "...T15:00:00"
+   "jutro spotkanie" (no hour)       → use 09:00 as a sane default, NOT 00:00
+
+B) `calendar` and `location` are DIFFERENT FIELDS. The same word must NEVER
+   appear in BOTH. Use these triggers:
+   - `calendar` = the name of an Apple Calendar (proper noun, capitalized).
+     Triggers: "do kalendarza X", "w kalendarzu X", "to my X calendar".
+     COPY THE FULL PHRASE between "kalendarza" and the next clause/sentence.
+     Calendar names often contain spaces, "+", "plus", and multiple words.
+     NEVER truncate to a single token — preserve "Tango plus ćwiczenia",
+     "Praca - kierownictwo", "Family Events", etc. verbatim.
+   - `location` = a physical place — only when the user separately mentions
+     a venue, address, room, or person's home.
+
+   "dodaj do kalendarza Dom jutro o 14 spotkanie"
+     → calendar: "Dom",   location: null            (NOT location: "Dom")
+   "do kalendarza Praca, jutro o 10 zoom z klientem w biurze"
+     → calendar: "Praca", location: "biuro"
+   "Dodaj do kalendarza tango plus ćwiczenia. Próba z Anną jutro o 15"
+     → calendar: "tango plus ćwiczenia"  (full phrase, NOT just "tango"),
+       title: "Próba z Anną", datetime "...T15:00:00"
+   "jutro o 12 obiad u Anny"  (no calendar named)
+     → calendar: null,    location: "u Anny"
+
+C) `duration_minutes`: integer minutes, default 60 when not stated.
+   "30 minut" → 30, "pół godziny" → 30, "godzinkę" → 60, "godzina" → 60,
+   "1.5h" → 90, "trzy kwadranse" → 45, "for 2 hours" → 120, "cały dzień" → 480
 """
 
 
