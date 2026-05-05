@@ -44,16 +44,20 @@ class HotkeyManager:
     def __init__(self, config: HotkeyConfig) -> None:
         self._dictation_keys = _parse_hotkey(config.dictation)
         self._assistant_keys = _parse_hotkey(config.assistant)
+        self._dispatch_keys = _parse_hotkey(config.dispatch)
         self._pressed: set[Any] = set()
         self._listener: keyboard.Listener | None = None
         self._dictation_active = False
         self._assistant_active = False
+        self._dispatch_active = False
         self._lock = threading.Lock()
 
         self.on_dictation_start: Callable[[], None] | None = None
         self.on_dictation_stop: Callable[[], None] | None = None
         self.on_assistant_start: Callable[[], None] | None = None
         self.on_assistant_stop: Callable[[], None] | None = None
+        self.on_dispatch_start: Callable[[], None] | None = None
+        self.on_dispatch_stop: Callable[[], None] | None = None
 
     def start(self) -> None:
         """Start the keyboard listener in a daemon thread."""
@@ -102,6 +106,11 @@ class HotkeyManager:
                 if self.on_assistant_start:
                     threading.Thread(target=self.on_assistant_start, daemon=True).start()
 
+            if not self._dispatch_active and self._dispatch_keys <= self._pressed:
+                self._dispatch_active = True
+                if self.on_dispatch_start:
+                    threading.Thread(target=self.on_dispatch_start, daemon=True).start()
+
     def _on_release(self, key: Any) -> None:
         normalized = self._normalize_key(key)
         with self._lock:
@@ -116,3 +125,8 @@ class HotkeyManager:
                 self._assistant_active = False
                 if self.on_assistant_stop:
                     threading.Thread(target=self.on_assistant_stop, daemon=True).start()
+
+            if self._dispatch_active and not (self._dispatch_keys <= self._pressed):
+                self._dispatch_active = False
+                if self.on_dispatch_stop:
+                    threading.Thread(target=self.on_dispatch_stop, daemon=True).start()

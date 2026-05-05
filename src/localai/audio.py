@@ -34,7 +34,13 @@ class AudioRecorder:
         self._vad_model = None
 
     def _ensure_vad(self) -> None:
-        """Lazy-load Silero VAD ONNX model."""
+        """Lazy-load Silero VAD ONNX model.
+
+        Silero shipped two incompatible signatures over the years:
+          - older  : inputs {input, h, c, sr}   with h,c shape (2,1,64)
+          - newer  : inputs {input, state, sr}  with state shape (2,1,128)
+        We introspect the model's input names so we work with whichever the
+        user has cached locally (or the future GitHub HEAD pulls down)."""
         if self._vad_model is not None:
             return
         try:
@@ -45,12 +51,21 @@ class AudioRecorder:
             self._vad_session = ort.InferenceSession(
                 str(model_path), providers=["CPUExecutionProvider"]
             )
+            input_names = {i.name for i in self._vad_session.get_inputs()}
+            self._vad_uses_state = "state" in input_names
             self._vad_model = True
-            self._vad_h = np.zeros((2, 1, 64), dtype=np.float32)
-            self._vad_c = np.zeros((2, 1, 64), dtype=np.float32)
+            self._reset_vad_state()
         except Exception:
             # VAD unavailable — recording will rely on manual stop only
             self._vad_model = False
+
+    def _reset_vad_state(self) -> None:
+        """Zero the recurrent state buffers between recordings."""
+        if getattr(self, "_vad_uses_state", False):
+            self._vad_state = np.zeros((2, 1, 128), dtype=np.float32)
+        else:
+            self._vad_h = np.zeros((2, 1, 64), dtype=np.float32)
+            self._vad_c = np.zeros((2, 1, 64), dtype=np.float32)
 
     def _get_vad_model_path(self) -> Path:
         """Get or download the Silero VAD ONNX model."""
@@ -75,13 +90,22 @@ class AudioRecorder:
         if len(audio) != 512:
             return 1.0
 
-        ort_inputs = {
-            "input": audio.reshape(1, -1),
-            "h": self._vad_h,
-            "c": self._vad_c,
-            "sr": np.array(self._config.sample_rate, dtype=np.int64),
-        }
-        output, self._vad_h, self._vad_c = self._vad_session.run(None, ort_inputs)
+        sr = np.array(self._config.sample_rate, dtype=np.int64)
+        if self._vad_uses_state:
+            ort_inputs = {
+                "input": audio.reshape(1, -1),
+                "state": self._vad_state,
+                "sr": sr,
+            }
+            output, self._vad_state = self._vad_session.run(None, ort_inputs)
+        else:
+            ort_inputs = {
+                "input": audio.reshape(1, -1),
+                "h": self._vad_h,
+                "c": self._vad_c,
+                "sr": sr,
+            }
+            output, self._vad_h, self._vad_c = self._vad_session.run(None, ort_inputs)
         return float(output[0][0])
 
     def start(self) -> None:
@@ -93,8 +117,7 @@ class AudioRecorder:
 
         # Reset VAD state
         if self._vad_model is True:
-            self._vad_h = np.zeros((2, 1, 64), dtype=np.float32)
-            self._vad_c = np.zeros((2, 1, 64), dtype=np.float32)
+            self._reset_vad_state()
 
         self._stream = sd.InputStream(
             samplerate=self._config.sample_rate,

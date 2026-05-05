@@ -13,6 +13,7 @@ import yaml
 class HotkeyConfig:
     dictation: str = "<cmd>+<shift>+d"
     assistant: str = "<cmd>+<shift>+a"
+    dispatch: str = "<cmd>+<shift>+s"
 
 
 @dataclass
