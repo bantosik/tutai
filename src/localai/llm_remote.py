@@ -1,34 +1,38 @@
 """Remote LLM backend: delegate inference to an OpenAI-compatible HTTP server.
 
-Designed primarily for [oMLX](https://github.com/jundot/omlx) running locally,
-which gives us tiered KV cache (RAM hot tier + SSD cold tier) so the long
-system prompt of `/intent` is reused across calls instead of re-prefilled
-from zero. Any OpenAI-compatible server (vLLM, TGI, llama.cpp's server,
-LM Studio's server) works in principle; only `/v1/models` and
-`/v1/chat/completions` are used.
+The current project default is llama.cpp's `llama-server` running locally
+on port 8080, started with `--cache-reuse 256` so the long /intent system
+prompt is reused across calls instead of re-prefilled from zero. Earlier
+the same role was filled by [oMLX](https://github.com/jundot/omlx) on port
+5555; the auto-discovery step (3 below) keeps that path warm in case of
+rollback. Any OpenAI-compatible server (vLLM, TGI, LM Studio) works in
+principle — only `/v1/models` and `/v1/chat/completions` are used.
 
 Configuration resolution chain (most-specific first):
 
     1. Environment variables — highest priority, intended for plist injection:
-       - LOCALAI_LLM_URL       e.g. "http://127.0.0.1:5555"
-       - LOCALAI_LLM_API_KEY   bearer token
+       - LOCALAI_LLM_URL       e.g. "http://127.0.0.1:8080"
+       - LOCALAI_LLM_API_KEY   bearer token (llama-server: typically empty)
        - LOCALAI_LLM_MODEL     model identifier sent in the `model` field
 
     2. Explicit ModelConfig fields:
-       - llm_remote_url
+       - llm_remote_url        (current project default: http://127.0.0.1:8080)
        - llm_remote_api_key
-       - llm_remote_model
+       - llm_remote_model      (current project default: GGUF filename)
 
-    3. Auto-discovery of a local oMLX install at `~/.omlx/settings.json`:
-       reads `server.host`, `server.port`, `auth.api_key`. If the model name
-       wasn't pinned anywhere, queries `/v1/models` and picks the first one.
+    3. Auto-discovery fallback for a local oMLX install at
+       `~/.omlx/settings.json`: only triggers when no URL was set in (1) or
+       (2). Reads `server.host`, `server.port`, `auth.api_key`. If the model
+       name wasn't pinned anywhere, queries `/v1/models` and picks the first
+       one. Kept for users who haven't migrated off oMLX.
 
 If after all of the above the URL is still empty, RemoteBackend.load() raises
 with a clear message pointing to the relevant env vars / config / oMLX path.
 
 The auth model is "Authorization: Bearer <api_key>" (OpenAI convention).
-oMLX's `auth.skip_api_key_verification: true` removes the requirement; in
-that case API key is optional and we send no Authorization header.
+For llama-server we typically send no Authorization header (no `--api-key`
+flag on the server). oMLX's `auth.skip_api_key_verification: true` has the
+same effect on its side.
 """
 
 from __future__ import annotations
@@ -119,18 +123,21 @@ def resolve_llm_backend(config: ModelConfig) -> RemoteEndpoint:
         model = config.llm_remote_model.strip()
         sources.append("model=config")
 
-    # Auto-discover from oMLX settings.json for any field still empty.
-    if not (url and api_key):
+    # Auto-discover from oMLX settings.json — only when URL is still unknown.
+    # If URL was set explicitly (env or config), we're talking to a non-oMLX
+    # server and pulling oMLX's bearer token would be cargo-culty (it would
+    # be sent to llama-server / vLLM / etc. which silently ignores it, but
+    # leaks oMLX-specific config into a generic backend).
+    if not url:
         omlx = _read_omlx_settings()
         if omlx is not None:
             server = omlx.get("server") or {}
             auth = omlx.get("auth") or {}
-            if not url:
-                host = server.get("host", "127.0.0.1")
-                port = server.get("port")
-                if port:
-                    url = f"http://{host}:{port}"
-                    sources.append("url=omlx-auto")
+            host = server.get("host", "127.0.0.1")
+            port = server.get("port")
+            if port:
+                url = f"http://{host}:{port}"
+                sources.append("url=omlx-auto")
             if not api_key and not auth.get("skip_api_key_verification", False):
                 api_key = (auth.get("api_key") or "").strip()
                 if api_key:
@@ -181,7 +188,9 @@ class _RemoteBackend:
                 if not available:
                     raise RuntimeError(
                         f"Remote LLM at {self._endpoint.url} reports no models. "
-                        f"Check that oMLX has at least one model in its model_dirs."
+                        f"Check that the server has at least one model loaded "
+                        f"(llama-server: pass `-m <gguf-path>`; oMLX: drop the "
+                        f"weights into one of `model.model_dirs`)."
                     )
                 self._endpoint = RemoteEndpoint(
                     url=self._endpoint.url,

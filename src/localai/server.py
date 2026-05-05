@@ -357,9 +357,10 @@ async def intent(req: IntentRequest) -> dict[str, Any]:
 
     # Inject current date so the LLM resolves relative times correctly.
     # IMPORTANT: keep `system_prompt` static across calls and put the
-    # changing date into the user message instead — that way KV-cache-aware
-    # backends (oMLX) get a clean prefix hit on the entire system prompt.
-    # Mutating the system prompt with timestamps invalidates the prefix.
+    # changing date into the user message instead — that way prefix-cache
+    # backends (llama-server with `--cache-reuse`, oMLX with its block
+    # cache) get a clean hit on the entire system prompt. Mutating the
+    # system prompt with timestamps invalidates the prefix.
     now = datetime.now().astimezone()
     date_context = (
         f"[Context — current date/time for relative expressions: {now.isoformat()}]\n\n"

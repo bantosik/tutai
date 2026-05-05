@@ -3,9 +3,12 @@
 Backends:
 - "local"  → llama-cpp-python loading a GGUF file with Metal acceleration.
               Default. Works offline, no extra processes.
-- "remote" → HTTP delegation to an OpenAI-compatible server (oMLX, vLLM,
-              llama.cpp's server, …). Unlocks tiered KV cache / continuous
-              batching / multi-model serving from a separate daemon.
+- "remote" → HTTP delegation to an OpenAI-compatible server. Currently the
+              project default points at llama.cpp's `llama-server` (Q4_K_M
+              GGUF + `--cache-reuse 256`) for the long /intent system prompt.
+              Other supported endpoints: oMLX (auto-discovered as fallback),
+              vLLM, TGI, LM Studio. Unlocks prefix KV-cache reuse so the
+              system prompt is processed once and cached across calls.
 
 Pick via `models.llm_backend` in config (default `"local"` for backward
 compatibility). Both backends implement the same `load() / generate() /
