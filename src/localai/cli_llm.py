@@ -168,37 +168,14 @@ def _main() -> int:
     return 0
 
 
-def _build_messages(prompt: str, system_prompt: str) -> list[dict]:
-    messages = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": prompt})
-    return messages
-
-
 def _generate(llm: LLMInference, prompt: str, system_prompt: str, max_tokens: int, temperature: float) -> str:
-    """Non-streaming generation — bypasses LLMInference defaults to honor CLI args."""
-    response = llm._model.create_chat_completion(
-        messages=_build_messages(prompt, system_prompt),
-        max_tokens=max_tokens,
-        temperature=temperature,
-    )
-    return response["choices"][0]["message"]["content"]
+    """Non-streaming generation through the wrapper so backend (local/remote) is honoured."""
+    return llm.generate(prompt, system_prompt, max_tokens=max_tokens, temperature=temperature)
 
 
 def _stream(llm: LLMInference, prompt: str, system_prompt: str, max_tokens: int, temperature: float):
-    """Streaming generation — yields content chunks."""
-    stream = llm._model.create_chat_completion(
-        messages=_build_messages(prompt, system_prompt),
-        max_tokens=max_tokens,
-        temperature=temperature,
-        stream=True,
-    )
-    for chunk in stream:
-        delta = chunk["choices"][0].get("delta", {})
-        content = delta.get("content", "")
-        if content:
-            yield content
+    """Streaming generation through the wrapper — yields content chunks."""
+    return llm.generate_stream(prompt, system_prompt, max_tokens=max_tokens, temperature=temperature)
 
 
 if __name__ == "__main__":

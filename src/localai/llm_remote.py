@@ -1,0 +1,301 @@
+"""Remote LLM backend: delegate inference to an OpenAI-compatible HTTP server.
+
+Designed primarily for [oMLX](https://github.com/jundot/omlx) running locally,
+which gives us tiered KV cache (RAM hot tier + SSD cold tier) so the long
+system prompt of `/intent` is reused across calls instead of re-prefilled
+from zero. Any OpenAI-compatible server (vLLM, TGI, llama.cpp's server,
+LM Studio's server) works in principle; only `/v1/models` and
+`/v1/chat/completions` are used.
+
+Configuration resolution chain (most-specific first):
+
+    1. Environment variables — highest priority, intended for plist injection:
+       - LOCALAI_LLM_URL       e.g. "http://127.0.0.1:5555"
+       - LOCALAI_LLM_API_KEY   bearer token
+       - LOCALAI_LLM_MODEL     model identifier sent in the `model` field
+
+    2. Explicit ModelConfig fields:
+       - llm_remote_url
+       - llm_remote_api_key
+       - llm_remote_model
+
+    3. Auto-discovery of a local oMLX install at `~/.omlx/settings.json`:
+       reads `server.host`, `server.port`, `auth.api_key`. If the model name
+       wasn't pinned anywhere, queries `/v1/models` and picks the first one.
+
+If after all of the above the URL is still empty, RemoteBackend.load() raises
+with a clear message pointing to the relevant env vars / config / oMLX path.
+
+The auth model is "Authorization: Bearer <api_key>" (OpenAI convention).
+oMLX's `auth.skip_api_key_verification: true` removes the requirement; in
+that case API key is optional and we send no Authorization header.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+from localai.config import ModelConfig
+from localai.timing import _emit, measure
+
+
+_OMLX_SETTINGS_PATH = Path("~/.omlx/settings.json").expanduser()
+_DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=600.0, write=30.0, pool=5.0)
+
+
+@dataclass(frozen=True)
+class RemoteEndpoint:
+    """Resolved remote LLM endpoint. `model` may be empty if it should be
+    discovered from `/v1/models` at load() time."""
+
+    url: str
+    api_key: str
+    model: str
+    source: str  # "env" | "config" | "omlx-auto" | "mixed" — for diagnostics
+
+    @property
+    def chat_url(self) -> str:
+        # Trim trailing slash, then suffix /v1/chat/completions if not already there.
+        base = self.url.rstrip("/")
+        if base.endswith("/v1/chat/completions"):
+            return base
+        if base.endswith("/v1"):
+            return base + "/chat/completions"
+        return base + "/v1/chat/completions"
+
+    @property
+    def models_url(self) -> str:
+        base = self.url.rstrip("/")
+        if base.endswith("/v1"):
+            return base + "/models"
+        return base + "/v1/models"
+
+
+def _read_omlx_settings() -> dict | None:
+    """Best-effort read of oMLX's settings.json. Returns None on any failure
+    so callers can fall through cleanly."""
+    if not _OMLX_SETTINGS_PATH.exists():
+        return None
+    try:
+        return json.loads(_OMLX_SETTINGS_PATH.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def resolve_llm_backend(config: ModelConfig) -> RemoteEndpoint:
+    """Combine env vars + ModelConfig + oMLX auto-discovery into a RemoteEndpoint.
+
+    Each field is resolved independently — you can pin URL via env var while
+    leaving api_key to be auto-discovered. The `source` field annotates the
+    final precedence chain for the timing log.
+    """
+    sources: list[str] = []
+
+    url = os.environ.get("LOCALAI_LLM_URL", "").strip()
+    if url:
+        sources.append("url=env")
+    elif config.llm_remote_url:
+        url = config.llm_remote_url.strip()
+        sources.append("url=config")
+
+    api_key = os.environ.get("LOCALAI_LLM_API_KEY", "").strip()
+    if api_key:
+        sources.append("key=env")
+    elif config.llm_remote_api_key:
+        api_key = config.llm_remote_api_key.strip()
+        sources.append("key=config")
+
+    model = os.environ.get("LOCALAI_LLM_MODEL", "").strip()
+    if model:
+        sources.append("model=env")
+    elif config.llm_remote_model:
+        model = config.llm_remote_model.strip()
+        sources.append("model=config")
+
+    # Auto-discover from oMLX settings.json for any field still empty.
+    if not (url and api_key):
+        omlx = _read_omlx_settings()
+        if omlx is not None:
+            server = omlx.get("server") or {}
+            auth = omlx.get("auth") or {}
+            if not url:
+                host = server.get("host", "127.0.0.1")
+                port = server.get("port")
+                if port:
+                    url = f"http://{host}:{port}"
+                    sources.append("url=omlx-auto")
+            if not api_key and not auth.get("skip_api_key_verification", False):
+                api_key = (auth.get("api_key") or "").strip()
+                if api_key:
+                    sources.append("key=omlx-auto")
+
+    if not url:
+        raise RuntimeError(
+            "Remote LLM backend selected but no URL resolved. "
+            "Set LOCALAI_LLM_URL env var, models.llm_remote_url in config, "
+            f"or install oMLX so {_OMLX_SETTINGS_PATH} exists."
+        )
+
+    source = ", ".join(sources) if sources else "unknown"
+    return RemoteEndpoint(url=url, api_key=api_key, model=model, source=source)
+
+
+class _RemoteBackend:
+    """OpenAI-compatible HTTP delegation. Same surface as `_LocalBackend`."""
+
+    name = "remote"
+
+    def __init__(self, config: ModelConfig) -> None:
+        self._config = config
+        self._endpoint: RemoteEndpoint | None = None
+        self._client: httpx.Client | None = None
+        self._loaded = False
+
+    def _headers(self) -> dict[str, str]:
+        h = {"Content-Type": "application/json"}
+        if self._endpoint and self._endpoint.api_key:
+            h["Authorization"] = f"Bearer {self._endpoint.api_key}"
+        return h
+
+    def load(self) -> None:
+        """Resolve endpoint, open a persistent httpx.Client, hit /v1/models
+        as a healthcheck. If model name was left unspecified, pick the first
+        one the server reports."""
+        with measure("llm.load", backend=self.name) as m:
+            self._endpoint = resolve_llm_backend(self._config)
+            self._client = httpx.Client(timeout=_DEFAULT_TIMEOUT, headers=self._headers())
+
+            r = self._client.get(self._endpoint.models_url)
+            r.raise_for_status()
+            payload = r.json()
+            available = [item.get("id") for item in payload.get("data", []) if item.get("id")]
+
+            if not self._endpoint.model:
+                if not available:
+                    raise RuntimeError(
+                        f"Remote LLM at {self._endpoint.url} reports no models. "
+                        f"Check that oMLX has at least one model in its model_dirs."
+                    )
+                self._endpoint = RemoteEndpoint(
+                    url=self._endpoint.url,
+                    api_key=self._endpoint.api_key,
+                    model=available[0],
+                    source=self._endpoint.source + ", model=auto-pick",
+                )
+
+            self._loaded = True
+            m["url"] = self._endpoint.url
+            m["model"] = self._endpoint.model
+            m["source"] = self._endpoint.source
+            m["available"] = len(available)
+
+    def _post_chat(self, messages: list[dict], max_tokens: int, temperature: float, stream: bool):
+        assert self._client is not None and self._endpoint is not None
+        body = {
+            "model": self._endpoint.model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": stream,
+        }
+        return self._client.post(self._endpoint.chat_url, json=body, timeout=_DEFAULT_TIMEOUT)
+
+    @staticmethod
+    def _build_messages(prompt: str, system: str) -> list[dict]:
+        messages: list[dict] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        return messages
+
+    def generate(
+        self,
+        prompt: str,
+        system: str = "",
+        max_tokens: int = 512,
+        temperature: float = 0.7,
+    ) -> str:
+        if not self._loaded:
+            raise RuntimeError("Remote LLM backend not loaded. Call load() first.")
+        with measure("llm.generate", backend=self.name) as m:
+            r = self._post_chat(
+                self._build_messages(prompt, system),
+                max_tokens=max_tokens, temperature=temperature, stream=False,
+            )
+            r.raise_for_status()
+            data = r.json()
+            usage = data.get("usage") or {}
+            m["in_tok"] = usage.get("prompt_tokens", "?")
+            m["out_tok"] = usage.get("completion_tokens", "?")
+            cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+            if cached is not None:
+                m["cached_tok"] = cached
+            return data["choices"][0]["message"]["content"]
+
+    def generate_stream(
+        self,
+        prompt: str,
+        system: str = "",
+        max_tokens: int = 512,
+        temperature: float = 0.7,
+    ) -> Iterator[str]:
+        if not self._loaded:
+            raise RuntimeError("Remote LLM backend not loaded. Call load() first.")
+        # Use SSE: server emits `data: {...}\n\n` chunks; final `data: [DONE]`.
+        assert self._client is not None and self._endpoint is not None
+        body = {
+            "model": self._endpoint.model,
+            "messages": self._build_messages(prompt, system),
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": True,
+        }
+        t0 = time.perf_counter()
+        first_token_at: float | None = None
+        out_tokens = 0
+        try:
+            with self._client.stream(
+                "POST", self._endpoint.chat_url, json=body, timeout=_DEFAULT_TIMEOUT,
+            ) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    delta = (chunk.get("choices") or [{}])[0].get("delta", {})
+                    content = delta.get("content") or ""
+                    if content:
+                        if first_token_at is None:
+                            first_token_at = time.perf_counter() - t0
+                        out_tokens += 1
+                        yield content
+        finally:
+            elapsed = time.perf_counter() - t0
+            ttft = f"{first_token_at:.3f}s" if first_token_at is not None else "n/a"
+            tps = f"{out_tokens / elapsed:.1f}" if elapsed > 0 else "?"
+            _emit(
+                f"[timing] llm.stream {elapsed:.3f}s "
+                f"out_tok={out_tokens} ttft={ttft} tok/s={tps} backend=remote"
+            )
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._loaded
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None

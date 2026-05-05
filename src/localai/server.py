@@ -335,16 +335,12 @@ async def llm(req: LLMRequest) -> dict[str, Any]:
 
     def _do() -> str:
         with m._llm_lock:
-            messages = []
-            if req.system:
-                messages.append({"role": "system", "content": req.system})
-            messages.append({"role": "user", "content": req.prompt})
-            response = m.llm._model.create_chat_completion(
-                messages=messages,
+            return m.llm.generate(
+                prompt=req.prompt,
+                system_prompt=req.system or "",
                 max_tokens=req.max_tokens,
                 temperature=req.temperature,
             )
-            return response["choices"][0]["message"]["content"]
 
     text = await _run_in_thread(_do)
     return {"text": text}
@@ -359,24 +355,26 @@ class IntentRequest(BaseModel):
 async def intent(req: IntentRequest) -> dict[str, Any]:
     m = _models_or_500()
 
-    # Inject current date so reminders/calendar timestamps are correct
+    # Inject current date so the LLM resolves relative times correctly.
+    # IMPORTANT: keep `system_prompt` static across calls and put the
+    # changing date into the user message instead — that way KV-cache-aware
+    # backends (oMLX) get a clean prefix hit on the entire system prompt.
+    # Mutating the system prompt with timestamps invalidates the prefix.
     now = datetime.now().astimezone()
     date_context = (
-        f"\n\nCurrent date and time (use this for relative times): {now.isoformat()}\n"
+        f"[Context — current date/time for relative expressions: {now.isoformat()}]\n\n"
     )
-    system_prompt = (req.system or INTENT_SYSTEM_PROMPT) + date_context
+    system_prompt = req.system or INTENT_SYSTEM_PROMPT
+    user_message = date_context + req.text
 
     def _do() -> str:
         with m._llm_lock:
-            response = m.llm._model.create_chat_completion(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": req.text},
-                ],
+            return m.llm.generate(
+                prompt=user_message,
+                system_prompt=system_prompt,
                 max_tokens=400,
                 temperature=0.0,
             )
-            return response["choices"][0]["message"]["content"]
 
     raw = await _run_in_thread(_do)
 

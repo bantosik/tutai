@@ -22,9 +22,21 @@ class ModelConfig:
     # Backend for Whisper: "faster" (faster-whisper, CPU int8) or "mlx"
     # (mlx-whisper, Apple Silicon Metal/ANE). Default keeps existing behaviour.
     whisper_backend: str = "faster"
+    # Backend for LLM: "local" (llama-cpp-python, GGUF + Metal) or "remote"
+    # (HTTP delegation to an OpenAI-compatible server like oMLX). Remote unlocks
+    # KV-cache reuse across requests, which is a big win for /intent where the
+    # same long system prompt is sent every time.
+    llm_backend: str = "local"
     llm_model: str = ""
     llm_n_gpu_layers: int = -1  # -1 = offload all layers to Metal
     llm_context_length: int = 4096
+    # Remote-backend overrides. Empty values trigger env-var lookup
+    # (LOCALAI_LLM_URL / _API_KEY / _MODEL), then auto-discovery of a local
+    # oMLX install via `~/.omlx/settings.json`. Set explicitly here when
+    # pointing at a non-default server (e.g. another machine).
+    llm_remote_url: str = ""
+    llm_remote_api_key: str = ""
+    llm_remote_model: str = ""
     tts_model: str = ""
     tts_config: str = ""
 

@@ -213,10 +213,15 @@ def main() -> int:
         print("Error: no LLM configured. Set models.llm_model in config or pass --model.", file=sys.stderr)
         return 1
 
-    # Inject current date so the LLM produces valid future ISO timestamps
+    # Inject current date as part of the user message (NOT the system prompt) so
+    # that KV-cache-aware backends can reuse the system prefix across calls.
+    # Mirror of the same logic in server.py /intent.
     now = datetime.now().astimezone()
-    date_context = f"\n\nCurrent date and time (use this for relative times like 'tomorrow', 'next week'): {now.isoformat()}\n"
-    system_prompt = (args.system or INTENT_SYSTEM_PROMPT) + date_context
+    date_context = (
+        f"[Context — current date/time for relative expressions: {now.isoformat()}]\n\n"
+    )
+    system_prompt = args.system or INTENT_SYSTEM_PROMPT
+    user_message = date_context + text
 
     print(f"Loading LLM...", file=sys.stderr)
     llm = LLMInference(config.models)
@@ -228,16 +233,14 @@ def main() -> int:
 
     print("Classifying intent...", file=sys.stderr)
     try:
-        # Bypass LLMInference.generate's defaults to use temperature=0, larger max_tokens
-        response = llm._model.create_chat_completion(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": text},
-            ],
+        # Use the wrapper directly with explicit kwargs (temperature=0,
+        # max_tokens=400) so backend selection (local/remote) is honoured.
+        raw = llm.generate(
+            prompt=user_message,
+            system_prompt=system_prompt,
             max_tokens=400,
             temperature=0.0,
         )
-        raw = response["choices"][0]["message"]["content"]
     except Exception as exc:
         print(f"LLM generation failed: {exc}", file=sys.stderr)
         return 1
