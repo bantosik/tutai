@@ -67,7 +67,7 @@ Schema:
 Per-intent params:
 - note:     {"title": string, "body": string}              — body in source language
 - reminder: {"title": string, "datetime": "ISO8601" | null} — title in source language
-- calendar: {"title": string, "datetime": "ISO8601", "duration_minutes": int, "location": string | null, "calendar": string | null} — `calendar` is the name of a specific calendar (e.g. "Praca", "Work", "Family"); null if user did not name one, then default is used
+- calendar: {"title": string, "datetime": "ISO8601", "duration_minutes": int, "location": string | null, "calendar": string | null} — `calendar` is the literal name of an Apple Calendar as spoken by the user (e.g. "Praca", "Work", "Family"). MUST be JSON `null` whenever the user did NOT explicitly name a calendar. NEVER substitute placeholder strings like "default", "Default", "main", "primary", "domyślny" — the dispatcher picks the system default when the field is null.
 - message:  {"recipient": string, "body": string}          — body in source language
 - email:    {"recipient": string, "subject": string, "body": string} — subject+body in source language
 - timer:    {"duration_seconds": int, "label": string | null} — label in source language
@@ -80,6 +80,19 @@ Per-intent params:
 - unknown:  {}
 
 Always include the "english" field with a brief English summary of the command, regardless of intent.
+
+STT NOISE TOLERANCE — input is a voice transcript and may be mangled:
+- Syllables can drop, swap, or duplicate ("kalendarza" → "kandarza", "kalendaża",
+  "kalendrza"; "przypomnij" → "pamiętej"; "ustaw" → "ustaf"; "remind" → "remined").
+- Reconstruct the user's likely intent from context, not literal spelling.
+- TRIGGER WORDS ("kalendarz/kalendarza/calendar", "przypomnij/remind",
+  "wyślij/send", "otwórz/open", "ustaw timer/set timer", etc.) belong to the
+  GRAMMAR of the command, not to its parameter values. NEVER copy a trigger
+  word — even a garbled one — into a content field (title, calendar name,
+  recipient, body, label, ...).
+- When a content field has no clearly identifiable value (no proper noun, no
+  number, no quoted phrase), emit `null` rather than echoing a fragment of the
+  trigger phrase or a generic placeholder.
 
 CALENDAR EXTRACTION — common pitfalls, follow these rules strictly:
 
@@ -98,10 +111,16 @@ B) `calendar` and `location` are DIFFERENT FIELDS. The same word must NEVER
    appear in BOTH. Use these triggers:
    - `calendar` = the name of an Apple Calendar (proper noun, capitalized).
      Triggers: "do kalendarza X", "w kalendarzu X", "to my X calendar".
-     COPY THE FULL PHRASE between "kalendarza" and the next clause/sentence.
-     Calendar names often contain spaces, "+", "plus", and multiple words.
-     NEVER truncate to a single token — preserve "Tango plus ćwiczenia",
-     "Praca - kierownictwo", "Family Events", etc. verbatim.
+     The trigger word itself ("kalendarz/kalendarza/calendar", or any STT-
+     garbled form like "kandarza", "kalendaża", "kalendrza", "kalndarz") is
+     NOT the calendar name — the NAME is the proper noun X that follows it.
+     If no proper noun follows the trigger (just a date, time, or generic
+     phrase like "tomorrow at 2 PM"), `calendar` MUST be JSON null.
+     COPY THE FULL PHRASE between the trigger word and the next clause/sentence
+     (date/time, conjunction, full stop). Calendar names often contain spaces,
+     "+", "plus", and multiple words. NEVER truncate to a single token —
+     preserve "Tango plus ćwiczenia", "Praca - kierownictwo", "Family Events",
+     etc. verbatim.
    - `location` = a physical place — only when the user separately mentions
      a venue, address, room, or person's home.
 
@@ -114,6 +133,36 @@ B) `calendar` and `location` are DIFFERENT FIELDS. The same word must NEVER
        title: "Próba z Anną", datetime "...T15:00:00"
    "jutro o 12 obiad u Anny"  (no calendar named)
      → calendar: null,    location: "u Anny"
+   "Schedule a meeting with the accountant tomorrow at 2 PM"  (no calendar named)
+     → calendar: null     (NOT "default", NOT "primary", NOT "main")
+   "spotkanie jutro o 14"   (no calendar named, no location)
+     → calendar: null,    location: null
+   "Add an event to the calendar tomorrow at 2 PM"  (trigger fired, no name follows)
+     → calendar: null     (NOT "the calendar", NOT "calendar")
+   "dodaj do kandarza spotkanie jutro o 14"  (STT-garbled "kalendarza", no name)
+     → calendar: null     (NOT "do kandarza", NOT "kandarza")
+
+   VERIFICATION GATE — before emitting `calendar`, run this checklist:
+     1. Did the user clearly utter a trigger phrase ("do kalendarza X" /
+        "w kalendarzu X" / "to my X calendar" / "in my X calendar"), possibly
+        with the trigger word STT-mangled?
+        - NO  → `calendar` = null. STOP.
+        - YES → continue to step 2.
+     2. After the trigger word, is there a PROPER NOUN X (a real calendar name
+        like "Praca", "Dom", "Tango plus ćwiczenia", "Family Events")?
+        - NO  → `calendar` = null. STOP. The user said "to the calendar" /
+                "do kalendarza" generically without naming one.
+        - YES → continue to step 3.
+     3. Is X any of the following FORBIDDEN values? If yes → `calendar` = null.
+        Forbidden: any STT-distortion of the trigger word itself
+        ("kalendarz", "kalendarza", "kandarz", "kandarza", "kalendaż",
+        "kalendaża", "kalendrz", "kalendrza", "calendar", "the calendar",
+        "calendars"); or generic placeholders ("default", "Default", "main",
+        "primary", "domyślny", "domyślnego"). These are NEVER calendar names.
+     4. Otherwise emit X verbatim (preserve casing, spaces, "+" and "plus").
+
+   This gate overrides any temptation to "be helpful" by guessing a name.
+   When in doubt → null.
 
 C) `duration_minutes`: integer minutes, default 60 when not stated.
    "30 minut" → 30, "pół godziny" → 30, "godzinkę" → 60, "godzina" → 60,

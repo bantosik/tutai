@@ -250,12 +250,22 @@ def handle_calendar(params: dict[str, Any]) -> str:
     if calendar_name:
         resolved = _resolve_calendar(calendar_name)
         if resolved is None:
+            # The LLM emitted a name that doesn't match any real calendar.
+            # Most often this is an STT/LLM hallucination of the trigger
+            # phrase itself ("kandarza", "the calendar", "default"). Rather
+            # than failing the whole flow, fall back to the default calendar
+            # and log loudly so the artifact is auditable.
             available = ", ".join(_list_calendar_names()[:15]) or "(none)"
-            raise RuntimeError(
-                f"Calendar '{calendar_name}' not found. Available: {available}"
+            _dispatch_logger.warning(
+                "calendar name %r did not match any user calendar; "
+                "falling back to default. Available: %s",
+                calendar_name, available,
             )
-        cal_target = f'first calendar whose name is "{_osa_quote(resolved)}"'
-        target_label = resolved if resolved == calendar_name else f"{resolved!r} (matched from {calendar_name!r})"
+            cal_target = "calendar 1"
+            target_label = f"default (fallback from unmatched {calendar_name!r})"
+        else:
+            cal_target = f'first calendar whose name is "{_osa_quote(resolved)}"'
+            target_label = resolved if resolved == calendar_name else f"{resolved!r} (matched from {calendar_name!r})"
     else:
         cal_target = "calendar 1"
         target_label = "default"
