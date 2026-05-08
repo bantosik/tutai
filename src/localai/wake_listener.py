@@ -1,0 +1,511 @@
+"""Always-on wake-word listener.
+
+A persistent mic stream feeds audio frames to openWakeWord at 80ms cadence.
+When the configured wake word fires, the listener captures the next utterance
+(terminated by Silero VAD silence or a hard timeout) and hands the audio to
+`on_command_audio` for downstream STT + dispatch.
+
+State machine:
+    LISTENING ──wake-word fires──▶ ARMED ──silence/timeout──▶ PROCESSING
+        ▲                            │                            │
+        │                            └──cancel──┐                 │
+        └──────────────────────────────────────────────worker done┘
+    PAUSED ──resume──▶ LISTENING (closes stream so the mic indicator clears)
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+import sounddevice as sd
+
+from localai.config import AudioConfig
+from localai.datalog import DataLoggerProtocol, NullLogger
+
+logger = logging.getLogger(__name__)
+
+
+SAMPLE_RATE = 16000
+OWW_FRAME = 1280  # 80ms at 16kHz — the native frame size openWakeWord expects.
+SILERO_FRAME = 512
+
+# Ignore wake-word fires for this long after returning to LISTENING. Even
+# with model.reset() the mel-spectrogram window can briefly contain residual
+# energy from the captured utterance or the done-beep — without a cooldown
+# the listener self-retriggers in a tight loop.
+_WAKE_COOLDOWN_S = 0.6
+
+# Run command-capture VAD with a more permissive threshold than the wake
+# detector — soft speech / mid-sentence pauses dip below 0.5, which would
+# otherwise truncate the utterance early.
+_COMMAND_VAD_THRESHOLD = 0.3
+
+# Energy-based fallback for command capture. Silero VAD is sometimes
+# silent on real speech (mic characteristics, compression on AirPods, etc.)
+# — when that happens we still don't want to wait the full max_command_s.
+# A frame is treated as voiced if EITHER Silero says so OR RMS is loud
+# enough to be plausibly human speech. Quiet rooms idle around 0.001 RMS;
+# normal speech is 0.02–0.1.
+_COMMAND_RMS_FLOOR = 0.01
+
+
+def _log(msg: str) -> None:
+    print(f"[wake] {msg}", file=sys.stderr, flush=True)
+
+S_STOPPED = "stopped"
+S_LISTENING = "listening"
+S_ARMED = "armed"
+S_PAUSED = "paused"
+
+# Note: there is no S_PROCESSING any more — once an utterance is captured
+# the listener returns to S_LISTENING immediately so a fresh wake word can
+# fire while the previous command is still being transcribed/dispatched.
+# In-flight worker count is exposed via the on_state_change callback.
+
+
+def _generate_beep(freq: float = 880.0, duration: float = 0.08) -> np.ndarray:
+    """Short sine tone with 5ms fades — used as the wake-word audio cue."""
+    n = int(SAMPLE_RATE * duration)
+    t = np.linspace(0.0, duration, n, endpoint=False, dtype=np.float32)
+    tone = (0.25 * np.sin(2.0 * np.pi * freq * t)).astype(np.float32)
+    fade_n = max(1, int(SAMPLE_RATE * 0.005))
+    ramp = np.linspace(0.0, 1.0, fade_n, dtype=np.float32)
+    tone[:fade_n] *= ramp
+    tone[-fade_n:] *= ramp[::-1]
+    return tone
+
+
+# Two distinct tones so the user can tell wake (start of capture) from
+# acknowledgment (end of capture, queued for processing) by ear alone.
+_BEEP_WAKE = _generate_beep(freq=880.0, duration=0.08)
+_BEEP_DONE = _generate_beep(freq=1320.0, duration=0.06)
+
+
+class _SileroVAD:
+    """Tiny ONNX-runtime wrapper for Silero VAD — used to detect end-of-speech
+    during command capture. Mirrors the dual-signature handling in audio.py."""
+
+    def __init__(self) -> None:
+        self._session = None
+        self._uses_state = False
+        self._state = None
+        self._h = None
+        self._c = None
+
+    def load(self) -> None:
+        import onnxruntime as ort
+
+        cache_dir = Path("~/.local/share/localai/models").expanduser()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        model_path = cache_dir / "silero_vad.onnx"
+        if not model_path.exists():
+            import urllib.request
+
+            url = "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
+            urllib.request.urlretrieve(url, model_path)
+        self._session = ort.InferenceSession(
+            str(model_path), providers=["CPUExecutionProvider"]
+        )
+        names = {i.name for i in self._session.get_inputs()}
+        self._uses_state = "state" in names
+        self.reset()
+
+    def reset(self) -> None:
+        if self._uses_state:
+            self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        else:
+            self._h = np.zeros((2, 1, 64), dtype=np.float32)
+            self._c = np.zeros((2, 1, 64), dtype=np.float32)
+
+    def predict(self, sub: np.ndarray) -> float:
+        if self._session is None or len(sub) != SILERO_FRAME:
+            return 1.0
+        sr = np.array(SAMPLE_RATE, dtype=np.int64)
+        audio = sub.reshape(1, -1).astype(np.float32)
+        if self._uses_state:
+            out, self._state = self._session.run(
+                None, {"input": audio, "state": self._state, "sr": sr}
+            )
+        else:
+            out, self._h, self._c = self._session.run(
+                None, {"input": audio, "h": self._h, "c": self._c, "sr": sr}
+            )
+        return float(out[0][0])
+
+
+class WakeListener:
+    """Always-on wake-word listener that emits state changes and command audio.
+
+    Threading: the audio callback runs on sounddevice's RT thread; per-frame
+    work is bounded (one OWW + at most one VAD inference). Heavy downstream
+    work (STT/LLM/dispatch) runs in a worker thread driven by `on_command_audio`.
+    """
+
+    def __init__(
+        self,
+        audio_config: AudioConfig,
+        wake_word: str,
+        wake_threshold: float,
+        on_state_change: Callable[[str, int], None],
+        on_command_audio: Callable[[np.ndarray, int], None],
+        command_silence_s: float = 0.7,
+        max_command_s: float = 8.0,
+        data_logger: DataLoggerProtocol | None = None,
+    ) -> None:
+        self._audio_config = audio_config
+        self._wake_word = wake_word
+        self._wake_threshold = wake_threshold
+        self._on_state_change = on_state_change
+        self._on_command_audio = on_command_audio
+        self._command_silence_s = command_silence_s
+        self._max_command_s = max_command_s
+        self._datalog = data_logger or NullLogger()
+        # Each utterance gets a uid via datalog.next_uid() — that path
+        # persists the counter to disk, so a menu-app restart picks up
+        # where it left off and doesn't overwrite previous cmd_<uid>.wav
+        # files.
+        self._current_uid: int = -1
+        self._current_wake_score: float = 0.0
+
+        self._oww = None
+        self._vad = _SileroVAD()
+        self._stream: sd.InputStream | None = None
+        self._lock = threading.RLock()
+        self._state = S_STOPPED
+        # In-flight workers: each captured utterance spawns one. Exposed to
+        # the UI so it can show a "N processing" hint while still listening.
+        self._inflight = 0
+        self._command_chunks: list[np.ndarray] = []
+        self._silence_started_at: float | None = None
+        self._armed_started_at: float | None = None
+        self._heard_voice = False
+        self._cancel_armed = False
+        # monotonic-time stamp; wake-word fires before this are dropped.
+        self._wake_cooldown_until: float = 0.0
+        # VAD diagnostics — reset on each enter_armed, reported on finalize.
+        # Helps diagnose heard_voice=False cases (mic too quiet? threshold
+        # too high? Silero scoring poorly on the user's voice?).
+        self._vad_max: float = 0.0
+        self._vad_above: int = 0
+        self._vad_below: int = 0
+        self._vad_sum: float = 0.0
+        self._rms_max: float = 0.0
+        self._rms_above: int = 0
+
+    # ── public API ───────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        with self._lock:
+            if self._state != S_STOPPED:
+                return
+            self._load_models()
+            self._open_stream()
+            self._set_state(S_LISTENING)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._close_stream()
+            self._set_state(S_STOPPED)
+
+    def pause(self) -> None:
+        """Close the input stream so macOS clears the orange mic indicator."""
+        with self._lock:
+            if self._state in (S_PAUSED, S_STOPPED):
+                return
+            self._close_stream()
+            self._command_chunks = []
+            self._set_state(S_PAUSED)
+
+    def resume(self) -> None:
+        with self._lock:
+            if self._state != S_PAUSED:
+                return
+            self._open_stream()
+            self._set_state(S_LISTENING)
+
+    def cancel(self) -> None:
+        """Drop the current command capture (if ARMED). In-flight workers
+        from already-finalized utterances continue — STT/LLM calls aren't
+        cleanly cancellable mid-flight."""
+        with self._lock:
+            if self._state == S_ARMED:
+                # Defer the actual reset to the next audio callback so the
+                # state machine has a single owner.
+                self._cancel_armed = True
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def is_paused(self) -> bool:
+        return self._state == S_PAUSED
+
+    # ── internals ────────────────────────────────────────────────────────
+
+    def _load_models(self) -> None:
+        if self._oww is None:
+            from openwakeword import utils as oww_utils
+            from openwakeword.model import Model
+
+            try:
+                oww_utils.download_models([self._wake_word])
+            except Exception:
+                logger.exception("openWakeWord model download failed (may be cached)")
+            # vad_threshold here is openWakeWord's built-in noise gate; it
+            # only suppresses spurious wake-word fires on silence.
+            self._oww = Model(
+                wakeword_models=[self._wake_word],
+                inference_framework="onnx",
+                vad_threshold=0.3,
+            )
+        try:
+            self._vad.load()
+        except Exception:
+            logger.exception("Silero VAD load failed; commands will rely on timeout")
+
+    def _set_state(self, state: str) -> None:
+        prev = self._state
+        self._state = state
+        if prev != state:
+            self._emit_state()
+
+    def _emit_state(self) -> None:
+        """Fire on_state_change with the current state and inflight count.
+        Call directly when only the inflight count changes (state stays the
+        same) so the UI can update its 'N processing' label."""
+        try:
+            self._on_state_change(self._state, self._inflight)
+        except Exception:
+            logger.exception("on_state_change callback failed")
+
+    def _open_stream(self) -> None:
+        if self._stream is not None:
+            return
+        self._stream = sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="float32",
+            blocksize=OWW_FRAME,
+            callback=self._audio_callback,
+        )
+        self._stream.start()
+
+    def _close_stream(self) -> None:
+        if self._stream is None:
+            return
+        try:
+            self._stream.stop()
+            self._stream.close()
+        finally:
+            self._stream = None
+
+    def _audio_callback(self, indata, frames, time_info, status) -> None:
+        if status:
+            logger.debug("sd input status: %s", status)
+        chunk = indata[:, 0].copy()
+        state = self._state
+        if state == S_LISTENING:
+            self._tick_listening(chunk)
+        elif state == S_ARMED:
+            self._tick_armed(chunk)
+
+    def _tick_listening(self, chunk: np.ndarray) -> None:
+        if self._oww is None:
+            return
+        i16 = (np.clip(chunk, -1.0, 1.0) * 32767.0).astype(np.int16)
+        try:
+            scores = self._oww.predict(i16)
+        except Exception:
+            logger.exception("openWakeWord predict failed")
+            return
+        score = scores.get(self._wake_word, 0.0)
+        # Log near-misses so the user can tune `wake.threshold` empirically.
+        # 0.05 is permissive enough to surface even quiet attempts; if the
+        # log shows nothing during a session, the mic is silent.
+        if score >= 0.05:
+            _log(f"score={score:.2f} (threshold={self._wake_threshold:.2f})")
+        if score < self._wake_threshold:
+            return
+        if time.monotonic() < self._wake_cooldown_until:
+            _log(f"wake suppressed (cooldown) score={score:.2f}")
+            self._datalog.wake_suppressed(score=score)
+            return
+        _log(f"wake fired score={score:.2f}")
+        self._enter_armed(chunk, score)
+
+    def _enter_armed(self, leading_chunk: np.ndarray, wake_score: float = 0.0) -> None:
+        with self._lock:
+            # Allocate the utterance id used for joining all data-log events
+            # (capture / stt / intent / dispatch) belonging to this command.
+            self._current_uid = self._datalog.next_uid()
+            self._current_wake_score = wake_score
+            # Seed with the wake-word frame so we don't lose the syllable that
+            # straddles the wake/command boundary if the user transitions fast.
+            self._command_chunks = [leading_chunk]
+            self._silence_started_at = None
+            self._armed_started_at = time.monotonic()
+            self._heard_voice = False
+            self._cancel_armed = False
+            self._vad.reset()
+            self._vad_max = 0.0
+            self._vad_above = 0
+            self._vad_below = 0
+            self._vad_sum = 0.0
+            self._rms_max = 0.0
+            self._rms_above = 0
+            # Clear the wake-word model's prediction + mel-spectrogram state.
+            # Without this, returning to LISTENING re-fires the wake word
+            # immediately because the recent utterance audio is still in the
+            # mel window. This is the fix for the beep-loop bug.
+            if self._oww is not None:
+                try:
+                    self._oww.reset()
+                except Exception:
+                    logger.exception("openWakeWord reset failed")
+            self._set_state(S_ARMED)
+        self._play_beep(_BEEP_WAKE)
+
+    def _tick_armed(self, chunk: np.ndarray) -> None:
+        if self._cancel_armed:
+            with self._lock:
+                self._cancel_armed = False
+                # Capture the partial audio + uid for the data log before
+                # we clear state.
+                cancelled_audio = (
+                    np.concatenate(self._command_chunks)
+                    if self._command_chunks
+                    else np.array([], dtype=np.float32)
+                )
+                cancelled_uid = self._current_uid
+                cancelled_wake = self._current_wake_score
+                self._command_chunks = []
+                self._wake_cooldown_until = time.monotonic() + _WAKE_COOLDOWN_S
+                self._set_state(S_LISTENING)
+            _log("armed cancelled")
+            ticks = self._vad_above + self._vad_below
+            peak = (
+                float(np.max(np.abs(cancelled_audio)))
+                if len(cancelled_audio) else 0.0
+            )
+            self._datalog.capture(
+                uid=cancelled_uid,
+                audio=cancelled_audio,
+                reason="cancel",
+                heard_voice=self._heard_voice,
+                vad_max=self._vad_max,
+                rms_max=self._rms_max,
+                audio_peak=peak,
+                wake_score=cancelled_wake,
+            )
+            return
+
+        self._command_chunks.append(chunk)
+
+        # Cover the full 80ms chunk by running Silero VAD on two consecutive
+        # 512-sample windows (state advances between them). Previously we only
+        # saw the first 32ms, which would miss voice that landed in the latter
+        # 48ms of the chunk and let _heard_voice stay False.
+        p1 = self._vad.predict(chunk[:SILERO_FRAME])
+        p2 = self._vad.predict(chunk[SILERO_FRAME : 2 * SILERO_FRAME])
+        prob = max(p1, p2)
+        now = time.monotonic()
+
+        # Energy-based fallback — runs alongside Silero so we still finalize
+        # promptly when VAD silently fails on the user's mic profile.
+        rms = float(np.sqrt(np.mean(chunk * chunk)))
+
+        # Track VAD + RMS distribution so the finalize log can explain
+        # heard_voice=False outcomes (silent capture, mic gain, threshold).
+        if prob > self._vad_max:
+            self._vad_max = prob
+        self._vad_sum += prob
+        if prob >= _COMMAND_VAD_THRESHOLD:
+            self._vad_above += 1
+        else:
+            self._vad_below += 1
+        if rms > self._rms_max:
+            self._rms_max = rms
+        if rms >= _COMMAND_RMS_FLOOR:
+            self._rms_above += 1
+
+        voiced = prob >= _COMMAND_VAD_THRESHOLD or rms >= _COMMAND_RMS_FLOOR
+        if voiced:
+            self._heard_voice = True
+            self._silence_started_at = None
+        elif self._heard_voice:
+            if self._silence_started_at is None:
+                self._silence_started_at = now
+            elif now - self._silence_started_at >= self._command_silence_s:
+                self._finalize_command(reason="silence")
+                return
+
+        if (
+            self._armed_started_at is not None
+            and now - self._armed_started_at >= self._max_command_s
+        ):
+            self._finalize_command(reason="timeout")
+
+    def _finalize_command(self, reason: str = "silence") -> None:
+        with self._lock:
+            audio = (
+                np.concatenate(self._command_chunks)
+                if self._command_chunks
+                else np.array([], dtype=np.float32)
+            )
+            self._command_chunks = []
+            self._inflight += 1
+            self._wake_cooldown_until = time.monotonic() + _WAKE_COOLDOWN_S
+            uid = self._current_uid
+            wake_score = self._current_wake_score
+            # Return to LISTENING immediately so a fresh wake word can fire
+            # (after the cooldown) while this utterance is still in STT.
+            self._set_state(S_LISTENING)
+        secs = len(audio) / SAMPLE_RATE if len(audio) else 0.0
+        ticks = self._vad_above + self._vad_below
+        vad_mean = self._vad_sum / ticks if ticks else 0.0
+        peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+        _log(
+            f"finalize reason={reason} samples={len(audio)} ({secs:.2f}s) "
+            f"heard_voice={self._heard_voice} "
+            f"vad[max={self._vad_max:.2f} mean={vad_mean:.2f} "
+            f"above={self._vad_above}/{ticks} thr={_COMMAND_VAD_THRESHOLD:.2f}] "
+            f"rms[max={self._rms_max:.3f} above={self._rms_above}/{ticks} "
+            f"thr={_COMMAND_RMS_FLOOR:.3f}] audio_peak={peak:.3f}"
+        )
+        self._datalog.capture(
+            uid=uid,
+            audio=audio,
+            reason=reason,
+            heard_voice=self._heard_voice,
+            vad_max=self._vad_max,
+            rms_max=self._rms_max,
+            audio_peak=peak,
+            wake_score=wake_score,
+        )
+        self._play_beep(_BEEP_DONE)
+        threading.Thread(
+            target=self._dispatch_audio, args=(audio, uid), daemon=True
+        ).start()
+
+    def _dispatch_audio(self, audio: np.ndarray, uid: int) -> None:
+        try:
+            self._on_command_audio(audio, uid)
+        except Exception:
+            logger.exception("Command dispatch failed")
+        finally:
+            with self._lock:
+                self._inflight = max(0, self._inflight - 1)
+                self._emit_state()
+
+    def _play_beep(self, tone: np.ndarray) -> None:
+        try:
+            sd.play(tone, samplerate=SAMPLE_RATE)
+        except Exception:
+            logger.exception("Beep playback failed")

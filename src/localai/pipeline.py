@@ -1,11 +1,11 @@
-"""Orchestrates dictation, assistant, and dispatch pipelines.
+"""Wake-word voice dispatch pipeline.
 
-When `LOCALAI_SERVER` is set, STT/LLM/TTS calls are routed through that
-HTTP server instead of loading models in-process — so the menu-bar app
-and the server can share one set of weights instead of duplicating them
-in RAM/VRAM. The shim classes in this module mirror the in-process
-interfaces (`SpeechToText`, `LLMInference`, `TextToSpeech`) so the
-pipeline code itself doesn't branch.
+When `LOCALAI_SERVER` is set, STT and LLM (used for intent classification)
+are routed through that HTTP server instead of loading models in-process —
+so the menu-bar app and the server can share one set of weights instead of
+duplicating them in RAM/VRAM. The shim classes mirror the in-process
+interfaces (`SpeechToText`, `LLMInference`) so the pipeline code itself
+doesn't branch.
 """
 
 from __future__ import annotations
@@ -15,33 +15,65 @@ import logging
 import re
 import tempfile
 import threading
+import time
 import wave
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-import sounddevice as sd
+
+
+# Pre-LLM shortcut for the most common intent: opening an app. Matches a
+# leading opening verb (PL+EN) followed by the app name. Sub-millisecond
+# decision; saves the full intent_fast round-trip (~1.5–4s) for a class of
+# commands that don't need any reasoning.
+_OPEN_APP_RE = re.compile(
+    r"""^\s*
+        (?:otwórz|otworz|uruchom|włącz|wlacz|otwiera|open|launch|start|run)
+        \s+
+        (?:(?:the|aplikację|aplikacje|app)\s+)?
+        (.+?)
+        (?:\s+(?:app|aplikację|aplikacje))?
+        \s*[.!?]?\s*$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def _open_app_shortcut(text: str) -> dict | None:
+    """Try a regex-only open_app classification. Returns the intent dict
+    if the input clearly looks like "<verb> <app>", else None.
+
+    Misfires (e.g. "Otwórz drzwi") are tolerated — the dispatcher's existing
+    bundle-id lookup + Spotlight fallback rejects unknown apps with a user
+    notification, same way it would handle a Whisper typo today."""
+    m = _OPEN_APP_RE.match(text)
+    if m is None:
+        return None
+    app_name = m.group(1).strip()
+    if not app_name:
+        return None
+    return {
+        "intent": "open_app",
+        "english": f"Open {app_name}",
+        "params": {"app_name": app_name},
+    }
 
 from localai import client
-from localai.audio import AudioRecorder
 from localai.client import get_server_url
 from localai.config import AppConfig, ModelConfig
+from localai.datalog import DataLoggerProtocol, NullLogger
 from localai.llm import LLMInference
 from localai.stt import SpeechToText
-from localai.textinsert import insert_text
 from localai.timing import Phases, measure
-from localai.tts import TextToSpeech
 
 logger = logging.getLogger(__name__)
 
 StatusCallback = Callable[[str], None]
 
-# Sentence boundary for streaming TTS playback (matches tts.TextToSpeech).
-_SENTENCE_END = re.compile(r"[.!?]\s")
-
 
 # ─── Remote shims (used when LOCALAI_SERVER is set) ──────────────────────
+
 
 class _RemoteSTT:
     """Mirrors `SpeechToText` but ships audio to localai-server."""
@@ -86,13 +118,7 @@ class _RemoteSTT:
 
 
 class _RemoteLLM:
-    """Mirrors `LLMInference` but proxies to localai-server's /llm endpoint.
-
-    Note: streaming is degraded — the HTTP /llm endpoint is non-streaming, so
-    `generate_stream` yields the full response as one chunk. This loses the
-    low-TTFT benefit of in-process llama.cpp streaming, but keeps the rest of
-    the pipeline (sentence-buffered TTS) working unchanged.
-    """
+    """Mirrors `LLMInference` but proxies to localai-server's /llm endpoint."""
 
     def __init__(self, server_url: str, config: ModelConfig) -> None:
         self._server = server_url
@@ -108,9 +134,6 @@ class _RemoteLLM:
         max_tokens: int = 512,
         temperature: float = 0.7,
     ) -> str:
-        # Signature mirrors the in-process `LLMInference.generate` so callers
-        # (run_assistant, _classify_intent) can pass temperature=0 / smaller
-        # max_tokens without branching on backend.
         with measure("llm.generate", backend="remote") as m:
             text = client.llm(
                 self._server,
@@ -122,68 +145,9 @@ class _RemoteLLM:
             m["chars"] = len(text)
         return text
 
-    def generate_stream(
-        self,
-        prompt: str,
-        system_prompt: str = "",
-        max_tokens: int = 512,
-        temperature: float = 0.7,
-    ) -> Iterator[str]:
-        text = self.generate(prompt, system_prompt, max_tokens, temperature)
-        if text:
-            yield text
-
     @property
     def is_loaded(self) -> bool:
-        # Server lazy-loads; consider available iff the local config (which
-        # is shared with the server in our setup) declares an LLM.
         return bool(self._config.llm_model)
-
-
-class _RemoteTTS:
-    """Mirrors `TextToSpeech` but synthesizes via the server, plays locally."""
-
-    def __init__(self, server_url: str, config: ModelConfig) -> None:
-        self._server = server_url
-        self._config = config
-
-    def load(self) -> None:
-        pass
-
-    def speak(self, text: str) -> None:
-        if not text.strip():
-            return
-        with measure("tts.synthesize", chars=len(text), backend="remote") as m:
-            wav_bytes = client.tts_to_bytes(self._server, text)
-            audio, sr = _decode_wav(wav_bytes)
-            m["audio_s"] = round(len(audio) / sr, 2) if sr else 0.0
-        with measure("tts.play", samples=len(audio)):
-            sd.play(audio, samplerate=sr)
-            sd.wait()
-
-    def speak_streamed(self, text_chunks: Iterator[str]) -> None:
-        # Same sentence-boundary logic as `tts.TextToSpeech.speak_streamed` —
-        # when the upstream LLM is also remote (non-streaming), we get one
-        # large chunk and synthesize the whole thing in one shot, which is
-        # fine. When the upstream is in-process streaming, this still gives
-        # incremental playback per sentence.
-        buffer = ""
-        for chunk in text_chunks:
-            buffer += chunk
-            match = _SENTENCE_END.search(buffer)
-            if match:
-                end_pos = match.end()
-                sentence = buffer[:end_pos].strip()
-                buffer = buffer[end_pos:]
-                if sentence:
-                    self.speak(sentence)
-        remaining = buffer.strip()
-        if remaining:
-            self.speak(remaining)
-
-    @property
-    def is_loaded(self) -> bool:
-        return bool(self._config.tts_model)
 
 
 def _write_wav(path: str, audio: np.ndarray, sample_rate: int) -> None:
@@ -211,30 +175,31 @@ def _decode_wav(data: bytes) -> tuple[np.ndarray, int]:
 
 
 class Pipeline:
-    """Manages the full dictation, assistant, and dispatch flows.
+    """STT → intent classification → dispatch on a pre-recorded audio buffer.
 
-    Thread safety: a lock prevents concurrent pipeline runs.
+    Audio capture lives in `WakeListener`; this class only handles what
+    happens after a complete utterance is in hand.
     """
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(
+        self, config: AppConfig, data_logger: DataLoggerProtocol | None = None
+    ) -> None:
         self.config = config
-        self.recorder = AudioRecorder(config.audio)
         self.server_url = get_server_url()
         if self.server_url:
             logger.info("Pipeline routing through server: %s", self.server_url)
             self.stt: SpeechToText | _RemoteSTT = _RemoteSTT(self.server_url, config.models)
             self.llm: LLMInference | _RemoteLLM = _RemoteLLM(self.server_url, config.models)
-            self.tts: TextToSpeech | _RemoteTTS = _RemoteTTS(self.server_url, config.models)
         else:
             self.stt = SpeechToText(config.models)
             self.llm = LLMInference(config.models)
-            self.tts = TextToSpeech(config.models)
         self._lock = threading.Lock()
         self._loading_complete = threading.Event()
+        self._datalog = data_logger or NullLogger()
 
     def load_models(self, on_status: StatusCallback | None = None) -> None:
         """Prepare models. In server mode, this is just a health check —
-        the server eager-loads STT and lazy-loads LLM/TTS on first request,
+        the server eager-loads STT and lazy-loads LLM on first request,
         so we don't block the menu bar on big model files. In-process mode
         loads everything up-front."""
         if self.server_url:
@@ -255,12 +220,8 @@ class Pipeline:
         steps: list[tuple[str, Callable[[], None]]] = [
             ("Loading Whisper model...", self.stt.load),
         ]
-
-        # Only load LLM/TTS if configured
         if self.config.models.llm_model:
             steps.append(("Loading LLM model...", self.llm.load))
-        if self.config.models.tts_model:
-            steps.append(("Loading TTS voice...", self.tts.load))
 
         for msg, loader in steps:
             if on_status:
@@ -277,146 +238,31 @@ class Pipeline:
         if on_status:
             on_status("Ready")
 
-    def start_recording(self) -> None:
-        """Start audio recording (called on hotkey press)."""
-        if not self.recorder.is_recording:
-            self.recorder.start()
+    def process_command(
+        self,
+        audio: np.ndarray,
+        on_status: StatusCallback | None = None,
+        uid: int = -1,
+    ) -> None:
+        """STT → intent → dispatch on a pre-captured float32 audio buffer.
 
-    def run_dictation(self, on_status: StatusCallback | None = None) -> None:
-        """Dictation pipeline: stop recording -> transcribe -> paste.
-
-        Called on hotkey release, runs in a worker thread.
-        """
-        with self._lock:
-            phases = Phases("dictation")
-            if on_status:
-                on_status("Transcribing...")
-
-            with phases.step("stop_record") as m:
-                audio = self.recorder.stop()
-                m["samples"] = len(audio)
-            if len(audio) == 0:
-                phases.finish()
-                if on_status:
-                    on_status("Ready")
-                return
-
-            try:
-                with phases.step("stt"):
-                    text = self.stt.transcribe(audio)
-            except Exception:
-                logger.exception("Transcription failed")
-                phases.finish()
-                if on_status:
-                    on_status("Error: transcription")
-                return
-
-            if text.strip():
-                if on_status:
-                    on_status("Typing...")
-                with phases.step("insert", chars=len(text)):
-                    insert_text(text)
-
-            phases.finish()
-            if on_status:
-                on_status("Ready")
-
-    def run_assistant(self, on_status: StatusCallback | None = None) -> None:
-        """Assistant pipeline: stop recording -> transcribe -> LLM -> TTS.
-
-        Called on hotkey release, runs in a worker thread.
-        """
-        with self._lock:
-            phases = Phases("assistant")
-            if on_status:
-                on_status("Transcribing...")
-
-            with phases.step("stop_record") as m:
-                audio = self.recorder.stop()
-                m["samples"] = len(audio)
-            if len(audio) == 0:
-                phases.finish()
-                if on_status:
-                    on_status("Ready")
-                return
-
-            try:
-                with phases.step("stt"):
-                    text = self.stt.transcribe(audio)
-            except Exception:
-                logger.exception("Transcription failed")
-                phases.finish()
-                if on_status:
-                    on_status("Error: transcription")
-                return
-
-            if not text.strip():
-                phases.finish()
-                if on_status:
-                    on_status("Ready")
-                return
-
-            logger.info(f"User said: {text}")
-
-            if not self.llm.is_loaded:
-                phases.finish()
-                if on_status:
-                    on_status("LLM not loaded")
-                return
-
-            if on_status:
-                on_status("Thinking...")
-
-            try:
-                if self.tts.is_loaded:
-                    # Stream LLM response into TTS sentence-by-sentence.
-                    # Note: LLM generation and TTS playback overlap here, so the
-                    # `llm_tts` step is wall-clock end-to-end (not the sum of parts).
-                    # The inner llm.stream and tts.synthesize/play timings give the
-                    # per-component breakdown.
-                    if on_status:
-                        on_status("Speaking...")
-                    with phases.step("llm_tts"):
-                        self.tts.speak_streamed(
-                            self.llm.generate_stream(text, self.config.system_prompt)
-                        )
-                else:
-                    with phases.step("llm"):
-                        response = self.llm.generate(text, self.config.system_prompt)
-                    logger.info(f"Assistant: {response}")
-            except Exception:
-                logger.exception("Assistant pipeline failed")
-                phases.finish()
-                if on_status:
-                    on_status("Error: assistant")
-                return
-
-            phases.finish()
-            if on_status:
-                on_status("Ready")
-
-    def run_dispatch(self, on_status: StatusCallback | None = None) -> None:
-        """Dispatch pipeline: stop recording -> transcribe -> intent -> action.
-
-        Same shape as the CLI pipeline (`localai-transcribe | localai-intent
-        | localai-dispatch`) but in-process so it can be triggered from a
-        hotkey without spawning subprocesses. Requires a configured LLM
-        (either via the server or in-process) for intent classification.
+        `uid` is the per-utterance id minted by WakeListener; it joins
+        all data-log events for this command. Pass -1 (default) to skip
+        data logging for ad-hoc calls.
         """
         with self._lock:
             phases = Phases("dispatch")
-            if on_status:
-                on_status("Transcribing...")
 
-            with phases.step("stop_record") as m:
-                audio = self.recorder.stop()
-                m["samples"] = len(audio)
             if len(audio) == 0:
                 phases.finish()
                 if on_status:
                     on_status("Ready")
                 return
 
+            if on_status:
+                on_status("Transcribing...")
+
+            stt_t0 = time.monotonic()
             try:
                 with phases.step("stt"):
                     text = self.stt.transcribe(audio)
@@ -426,6 +272,11 @@ class Pipeline:
                 if on_status:
                     on_status("Error: transcription")
                 return
+            stt_ms = (time.monotonic() - stt_t0) * 1000.0
+            self._datalog.stt(
+                uid=uid, text=text, duration_ms=stt_ms,
+                backend="remote" if self.server_url else "local",
+            )
 
             if not text.strip():
                 phases.finish()
@@ -437,20 +288,26 @@ class Pipeline:
             if on_status:
                 on_status("Classifying...")
 
+            intent_t0 = time.monotonic()
             try:
                 with phases.step("intent"):
-                    intent_data = self._classify_intent(text)
+                    intent_data, intent_path = self._classify_intent_with_path(text)
             except Exception:
                 logger.exception("Intent classification failed")
                 phases.finish()
                 if on_status:
                     on_status("Error: intent")
                 return
+            intent_ms = (time.monotonic() - intent_t0) * 1000.0
 
             intent_name = intent_data.get("intent", "unknown") or "unknown"
             params = intent_data.get("params", {}) or {}
             english = intent_data.get("english", text) or text
             logger.info(f"Intent: {intent_name} params={params}")
+            self._datalog.intent(
+                uid=uid, text=text, intent=intent_name, english=english,
+                params=params, path=intent_path, duration_ms=intent_ms,
+            )
 
             if on_status:
                 on_status(f"Dispatching: {intent_name}...")
@@ -459,12 +316,18 @@ class Pipeline:
             # handler, etc.) don't run unless we actually use it.
             from localai.cli_dispatch import HANDLERS, _notify, handle_unknown
 
+            dispatch_t0 = time.monotonic()
             try:
                 with phases.step("dispatch", intent=intent_name):
                     handler = HANDLERS.get(intent_name)
                     if handler is None:
-                        result = handle_unknown(intent_name, english)
+                        handle_unknown(intent_name, english)
                         phases.finish()
+                        self._datalog.dispatch(
+                            uid=uid, intent=intent_name, ok=False,
+                            result=f"unknown intent: {intent_name}",
+                            duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+                        )
                         if on_status:
                             on_status(f"Unknown: {intent_name}")
                         return
@@ -473,21 +336,44 @@ class Pipeline:
                 logger.exception("Dispatch failed")
                 _notify("LocalAI: action failed", str(exc))
                 phases.finish()
+                self._datalog.dispatch(
+                    uid=uid, intent=intent_name, ok=False, result=str(exc),
+                    duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+                )
                 if on_status:
                     on_status("Error: dispatch")
                 return
 
             _notify("LocalAI", english or result)
+            self._datalog.dispatch(
+                uid=uid, intent=intent_name, ok=True, result=str(result),
+                duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+            )
             phases.finish()
             if on_status:
                 on_status(f"Done: {intent_name}")
 
-    def _classify_intent(self, text: str) -> dict:
-        """Send `text` through the intent classifier and return the parsed
-        JSON payload (`{intent, english, params}`). Routes through the server
-        when available, falls back to the in-process LLM otherwise."""
+    def _classify_intent_with_path(self, text: str) -> tuple[dict, str]:
+        """Like `_classify_intent` but also returns the routing path used —
+        "shortcut" when the regex caught it, "server" when we hit
+        /intent_fast, "local" when we ran the in-process LLM. Used by the
+        data logger to track classification quality per path."""
+        shortcut = _open_app_shortcut(text)
+        if shortcut is not None:
+            logger.info("intent shortcut: open_app app_name=%r", shortcut["params"]["app_name"])
+            return shortcut, "shortcut"
+
         if self.server_url:
-            return client.intent(self.server_url, text)
+            return client.intent_fast(self.server_url, text), "server"
+
+        return self._classify_intent_local(text), "local"
+
+    def _classify_intent(self, text: str) -> dict:
+        """Backwards-compat wrapper used by external callers. Drops the path."""
+        data, _ = self._classify_intent_with_path(text)
+        return data
+
+    def _classify_intent_local(self, text: str) -> dict:
 
         # Local fallback — go through the LLMInference wrapper so the backend
         # dispatcher (local/remote) is honoured. Uses the same date-in-user-message

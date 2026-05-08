@@ -33,16 +33,26 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from localai.cli_intent import INTENT_SYSTEM_PROMPT
 from localai.config import AppConfig, load_config
+from localai.datalog import DataLogger, NullLogger, make_logger
+from localai.intent_prompts import (
+    ALL_INTENT_LABELS,
+    CLASSIFIER_SYSTEM,
+    PARAMS_SYSTEM_TEMPLATE,
+    SIMPLE_INTENTS,
+    stage_b_schema,
+)
 from localai.llm import LLMInference
+from localai.llm_remote import resolve_llm_backend
 from localai.ocr import recognize_text
 from localai.stt import SpeechToText
-from localai.timing import _emit
+from localai.timing import _emit, measure
 from localai.tts import TextToSpeech
 
 logger = logging.getLogger("localai.server")
@@ -73,6 +83,18 @@ class _Models:
         self._tts_lock = threading.Lock()
         self._llm_load_lock = threading.Lock()
         self._tts_load_lock = threading.Lock()
+        # Read-only access to the data-log files. Menu app writes events
+        # (capture/stt/intent/dispatch); server only reads them and writes
+        # to the separate annotations.jsonl, so no cross-process locking
+        # is needed. Always create a real DataLogger when data_logging.dir
+        # exists — the /annotate UI should work even if data_logging
+        # itself is "disabled" (means menu app isn't logging *new* events,
+        # but old ones can still be reviewed).
+        self.datalog = DataLogger(
+            base_dir=config.data_logging.dir,
+            save_audio=False,  # server doesn't capture audio itself
+            retention_days=0,  # don't prune from server side
+        )
 
     def _stt_lock_for(self, key: tuple[str, str]) -> threading.Lock:
         with self._stt_dict_lock:
@@ -396,6 +418,540 @@ async def intent(req: IntentRequest) -> dict[str, Any]:
         f"out={json.dumps(data, ensure_ascii=False)}"
     )
     return data
+
+
+# ─── /intent_fast — small-model + structured-output shortcut ────────────
+# Prompts and schemas live in localai.intent_prompts so the eval harness
+# (scripts/bench_intent_fast.py) can A/B variants without touching this file.
+
+
+def _strip_chat_end_tokens(s: str) -> str:
+    """oMLX's `choice` constraint stops on the chosen label, but some models
+    (gemma especially) still emit a chat-end marker like `<eos>` immediately
+    after. Strip the known set so the matched label compares cleanly."""
+    out = s.strip()
+    for tok in ("<eos>", "<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<bos>"):
+        out = out.replace(tok, "")
+    return out.strip()
+
+
+async def _oml_constrained(
+    *,
+    endpoint_url: str,
+    api_key: str,
+    model: str,
+    system: str,
+    user: str,
+    constraint: dict[str, Any],
+    max_tokens: int,
+) -> str:
+    """POST a chat-completion request with `structured_outputs` (oMLX/vLLM
+    extension). Returns the raw assistant content string. Caller parses."""
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    body = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "max_tokens": max_tokens,
+        "temperature": 0.0,
+        "structured_outputs": constraint,
+    }
+    async with httpx.AsyncClient(timeout=30.0, headers=headers) as c:
+        r = await c.post(f"{endpoint_url.rstrip('/')}/v1/chat/completions", json=body)
+        r.raise_for_status()
+        data = r.json()
+    return data["choices"][0]["message"]["content"]
+
+
+@app.post("/intent_fast")
+async def intent_fast(req: IntentRequest) -> dict[str, Any]:
+    """Two-stage intent via a small model with structured outputs.
+
+    Stage A: oMLX `choice` constraint over the full intent vocabulary —
+    one or two tokens, sub-100ms warm.
+    Stage B: oMLX `json` schema constraint for the matched intent's params,
+    only for "simple" intents (open_app, weather, system, search, speak,
+    unknown). Complex intents (calendar, reminder, note, message, email,
+    timer, alarm) fall through to /intent on the 32B model where date math
+    and multi-language content extraction are more reliable.
+
+    Any error in the fast path also falls through to /intent — the small
+    model + structured outputs is an optimization, not a hard dependency.
+    """
+    m = _models_or_500()
+    fast_model = m.config.models.llm_intent_fast_model.strip()
+    if not fast_model:
+        # Fast path disabled — caller can still hit /intent_fast and get the
+        # same result, just via the slower 32B path.
+        return await intent(req)
+
+    try:
+        ep = resolve_llm_backend(m.config.models)
+    except Exception:
+        logger.exception("resolve_llm_backend failed; falling back to /intent")
+        return await intent(req)
+
+    try:
+        with measure("intent_fast.classify", model=fast_model) as mt:
+            label_raw = await _oml_constrained(
+                endpoint_url=ep.url,
+                api_key=ep.api_key,
+                model=fast_model,
+                system=CLASSIFIER_SYSTEM,
+                user=req.text,
+                constraint={"choice": ALL_INTENT_LABELS},
+                max_tokens=8,
+            )
+            label = _strip_chat_end_tokens(label_raw)
+            mt["label"] = label
+    except Exception as exc:
+        logger.warning("intent_fast classify failed (%s); falling back to /intent", exc)
+        return await intent(req)
+
+    if label not in SIMPLE_INTENTS:
+        _emit(f"[intent_fast] in={req.text!r} label={label} → escalate")
+        return await intent(req)
+
+    if label == "unknown":
+        # Skip the param-extraction round-trip — `unknown` has no params.
+        result = {"intent": "unknown", "english": req.text, "params": {}}
+        _emit(f"[intent_fast] in={req.text!r} out={json.dumps(result, ensure_ascii=False)}")
+        return result
+
+    schema = stage_b_schema(label)
+    try:
+        with measure("intent_fast.params", model=fast_model, intent=label) as mt:
+            raw = await _oml_constrained(
+                endpoint_url=ep.url,
+                api_key=ep.api_key,
+                model=fast_model,
+                system=PARAMS_SYSTEM_TEMPLATE.format(intent=label),
+                user=req.text,
+                constraint={"json": schema},
+                max_tokens=500,
+            )
+            # raw_decode tolerates trailing chat-end tokens (gemma) after JSON.
+            payload, _ = json.JSONDecoder().raw_decode(raw.lstrip())
+            mt["chars"] = len(raw)
+    except Exception as exc:
+        logger.warning(
+            "intent_fast params (%s) failed (%s); falling back to /intent",
+            label, exc,
+        )
+        return await intent(req)
+
+    result = {
+        "intent": label,
+        "english": payload.get("english", req.text),
+        "params": payload.get("params", {}),
+    }
+    _emit(
+        f"[intent_fast] in={req.text!r} "
+        f"out={json.dumps(result, ensure_ascii=False)}"
+    )
+    return result
+
+
+# ─── /annotate — web UI for labelling captured utterances ────────────────
+
+
+_ANNOTATE_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LocalAI annotator</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.5 -apple-system, system-ui, sans-serif;
+         max-width: 900px; margin: 24px auto; padding: 0 16px; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 16px;
+             padding-bottom: 12px; border-bottom: 1px solid #8884; }
+  button { font: inherit; padding: 6px 12px; cursor: pointer;
+           border: 1px solid #8888; border-radius: 6px; background: #fff2; }
+  button.primary { background: #4a90e2; color: white; border-color: #4a90e2; }
+  button.success { background: #5fb364; color: white; border-color: #5fb364; }
+  button.danger  { background: #e85a5a; color: white; border-color: #e85a5a;
+                   margin-left: auto; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .row { border: 1px solid #8884; border-radius: 8px; padding: 12px;
+         margin-bottom: 10px; }
+  .row.annotated { border-left: 3px solid #5fb364; }
+  .row.fixed     { border-left: 3px solid #f0a040; }
+  .meta { font-size: 12px; color: #888; margin-bottom: 6px; display: flex;
+          gap: 12px; flex-wrap: wrap; }
+  .transcript { font-size: 16px; margin: 4px 0; }
+  .pipeline { font-size: 13px; color: #666; margin: 4px 0; font-family:
+              ui-monospace, Menlo, monospace; }
+  .actions { display: flex; gap: 6px; margin-top: 6px; align-items: center; }
+  .fix-form { margin-top: 10px; padding: 10px; background: #8881; border-radius: 6px;
+              display: none; }
+  .fix-form.open { display: block; }
+  .fix-form label { display: block; font-size: 12px; color: #888;
+                    margin: 6px 0 2px; }
+  .fix-form input, .fix-form select, .fix-form textarea {
+    width: 100%; box-sizing: border-box; font: inherit;
+    padding: 4px 6px; border: 1px solid #8888; border-radius: 4px;
+    background: #fff2;
+  }
+  .fix-form textarea { font-family: ui-monospace, Menlo, monospace;
+                       font-size: 12px; }
+  audio { width: 100%; margin: 6px 0; }
+  .badge { display: inline-block; padding: 1px 6px; border-radius: 3px;
+           font-size: 11px; background: #8883; }
+  .badge.ok  { background: #5fb36444; }
+  .badge.bad { background: #e85a5a44; }
+  .dispatch-result { margin-top: 8px; padding: 6px 10px; border-radius: 4px;
+                     font-size: 13px; font-family: ui-monospace, Menlo, monospace; }
+  .dispatch-result.ok  { background: #5fb36422; border-left: 3px solid #5fb364; }
+  .dispatch-result.bad { background: #e85a5a22; border-left: 3px solid #e85a5a; }
+</style>
+</head>
+<body>
+  <h1>LocalAI annotator</h1>
+  <div class="toolbar">
+    <span id="stat">loading…</span>
+    <span style="flex:1"></span>
+    <button onclick="load()">Refresh</button>
+    <button onclick="exportAll()">Export training pairs</button>
+  </div>
+  <div id="list"></div>
+
+<script>
+const INTENTS = ["note","reminder","calendar","message","email","timer",
+  "alarm","search","open_app","weather","system","speak","unknown"];
+
+async function load() {
+  const r = await fetch("/annotate/events?limit=100");
+  const data = await r.json();
+  document.getElementById("stat").textContent =
+    `${data.length} utterance(s) · ` +
+    `${data.filter(u => u.annotation).length} annotated`;
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  for (const u of data) list.appendChild(renderRow(u));
+}
+
+function renderRow(u) {
+  const row = document.createElement("div");
+  row.className = "row";
+  if (u.annotation) {
+    row.classList.add(u.annotation.correct ? "annotated" : "fixed");
+  }
+  const stt = u.stt || {};
+  const intent = u.intent || {};
+  const dispatch = u.dispatch || {};
+  const ann = u.annotation;
+  // Prefer disk presence (set server-side) over the capture-event field —
+  // some old utterances have an orphan WAV but no capture event in the
+  // log because of an earlier serialization bug.
+  const audioPath = (u.has_audio || (u.capture || {}).audio)
+    ? `/annotate/audio/${u.uid}` : null;
+
+  // Effective intent/params for the row-level Dispatch button: annotation
+  // overrides win over the original pipeline output.
+  const effIntent = (ann && ann.intent) || intent.intent || "unknown";
+  const effParams = (ann && ann.params) || intent.params || {};
+  row.dataset.intent = effIntent;
+  row.dataset.params = JSON.stringify(effParams);
+
+  const meta = [
+    `#${u.uid}`,
+    (u.capture||{}).ts || "",
+    `path: ${intent.path || "?"}`,
+    `${intent.duration_ms || 0}ms`,
+  ].filter(Boolean).join(" · ");
+
+  const dispatchBadge = dispatch.ok === true ? '<span class="badge ok">ok</span>'
+    : dispatch.ok === false ? '<span class="badge bad">fail</span>' : "";
+
+  row.innerHTML = `
+    <div class="meta">${meta}</div>
+    <div class="transcript">${escapeHtml(stt.text || "(no transcript)")}</div>
+    <div class="pipeline">
+      ${escapeHtml(intent.intent || "?")}(${escapeHtml(JSON.stringify(intent.params || {}))})
+      ${dispatchBadge}
+      ${dispatch.result ? "→ " + escapeHtml(dispatch.result) : ""}
+    </div>
+    ${audioPath ? `<audio controls preload="none" src="${audioPath}"></audio>` : ""}
+    <div class="actions">
+      <button class="success" onclick="markCorrect(${u.uid}, this)">✓ Correct</button>
+      <button onclick="toggleFix(this)">✗ Fix…</button>
+      <button onclick="dispatchRow(this)">▶ Dispatch</button>
+      ${ann ? `<span class="badge">annotated · ${ann.correct ? "ok" : "fixed"}</span>` : ""}
+      <button class="danger" onclick="deleteUtterance(${u.uid}, this)">Delete</button>
+    </div>
+    <div class="fix-form">
+      <label>Transcript</label>
+      <input type="text" data-field="transcript"
+             value="${escapeAttr(ann?.transcript ?? stt.text ?? "")}">
+      <label>Intent</label>
+      <select data-field="intent">
+        ${INTENTS.map(i => {
+          const sel = (ann?.intent ?? intent.intent) === i ? " selected" : "";
+          return `<option value="${i}"${sel}>${i}</option>`;
+        }).join("")}
+      </select>
+      <label>Params (JSON)</label>
+      <textarea data-field="params" rows="3">${
+        escapeHtml(JSON.stringify(ann?.params ?? intent.params ?? {}, null, 2))
+      }</textarea>
+      <label>Note (optional)</label>
+      <input type="text" data-field="note" value="${escapeAttr(ann?.note ?? "")}">
+      <div class="actions">
+        <button class="primary"
+                onclick="saveFix(${u.uid}, this)">Save</button>
+        <button onclick="dispatchForm(this)">▶ Dispatch with edits</button>
+        <button onclick="toggleFix(this)">Cancel</button>
+      </div>
+    </div>
+  `;
+  return row;
+}
+
+function toggleFix(btn) {
+  const row = btn.closest(".row");
+  row.querySelector(".fix-form").classList.toggle("open");
+}
+
+async function markCorrect(uid, btn) {
+  btn.disabled = true;
+  await fetch("/annotate/save", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({uid, correct: true}),
+  });
+  await load();
+}
+
+async function saveFix(uid, btn) {
+  btn.disabled = true;
+  const form = btn.closest(".fix-form");
+  let params;
+  try {
+    params = JSON.parse(form.querySelector('[data-field="params"]').value || "{}");
+  } catch (e) {
+    alert("Params is not valid JSON: " + e.message);
+    btn.disabled = false;
+    return;
+  }
+  const body = {
+    uid, correct: false,
+    transcript: form.querySelector('[data-field="transcript"]').value,
+    intent: form.querySelector('[data-field="intent"]').value,
+    params,
+    note: form.querySelector('[data-field="note"]').value || undefined,
+  };
+  await fetch("/annotate/save", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body),
+  });
+  await load();
+}
+
+// Intents whose handlers have side effects on the user's data or other
+// people. We surface a confirm() before dispatch for these so an
+// accidental click in the annotator doesn't send a real message or
+// create a duplicate calendar event.
+const SIDE_EFFECT_INTENTS = new Set([
+  "message", "email", "calendar", "reminder", "note", "timer", "alarm", "system"
+]);
+
+async function dispatchRow(btn) {
+  const row = btn.closest(".row");
+  const intent = row.dataset.intent;
+  let params;
+  try { params = JSON.parse(row.dataset.params); }
+  catch (e) { alert("Bad params on row: " + e.message); return; }
+  await runDispatch(row, btn, intent, params);
+}
+
+async function dispatchForm(btn) {
+  const row = btn.closest(".row");
+  const form = btn.closest(".fix-form");
+  const intent = form.querySelector('[data-field="intent"]').value;
+  let params;
+  try {
+    params = JSON.parse(form.querySelector('[data-field="params"]').value || "{}");
+  } catch (e) {
+    alert("Params is not valid JSON: " + e.message);
+    return;
+  }
+  await runDispatch(row, btn, intent, params);
+}
+
+async function runDispatch(row, btn, intent, params) {
+  if (SIDE_EFFECT_INTENTS.has(intent)) {
+    if (!confirm(`Dispatch '${intent}' with these params?\\n\\n` +
+                 JSON.stringify(params, null, 2) +
+                 `\\n\\nThis runs the real handler — may send messages, create calendar events, etc.`)) {
+      return;
+    }
+  }
+  btn.disabled = true;
+  let data;
+  try {
+    const r = await fetch("/annotate/dispatch", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({intent, params}),
+    });
+    data = await r.json();
+  } catch (e) {
+    data = {ok: false, result: e.message};
+  }
+  showDispatchResult(row, data);
+  btn.disabled = false;
+}
+
+function showDispatchResult(row, data) {
+  let div = row.querySelector(".dispatch-result");
+  if (!div) {
+    div = document.createElement("div");
+    row.appendChild(div);
+  }
+  div.className = "dispatch-result " + (data.ok ? "ok" : "bad");
+  div.textContent = (data.ok ? "✓ " : "✗ ") + (data.intent || "?") + " → " +
+    (data.result || "(no result)");
+}
+
+async function deleteUtterance(uid, btn) {
+  if (!confirm(`Delete utterance #${uid}?\\n\\nThis removes its events, annotations, and audio. Cannot be undone.`)) return;
+  btn.disabled = true;
+  const r = await fetch("/annotate/delete", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({uid}),
+  });
+  if (!r.ok) {
+    alert("Delete failed: " + r.status);
+    btn.disabled = false;
+    return;
+  }
+  await load();
+}
+
+async function exportAll() {
+  window.open("/annotate/export", "_blank");
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
+  })[c]);
+}
+function escapeAttr(s) { return escapeHtml(s).replace(/"/g, "&quot;"); }
+
+load();
+</script>
+</body>
+</html>
+"""
+
+
+@app.get("/annotate")
+async def annotate_page() -> Response:
+    return Response(content=_ANNOTATE_HTML, media_type="text/html; charset=utf-8")
+
+
+@app.get("/annotate/events")
+async def annotate_events(limit: int = 100) -> list[dict[str, Any]]:
+    m = _models_or_500()
+    return m.datalog.read_recent_utterances(limit=max(1, min(1000, limit)))
+
+
+@app.get("/annotate/audio/{uid}")
+async def annotate_audio(uid: int) -> Response:
+    m = _models_or_500()
+    path = m.datalog.audio_dir / f"cmd_{uid}.wav"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"no audio for uid={uid}")
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return Response(content=data, media_type="audio/wav")
+
+
+class AnnotationRequest(BaseModel):
+    uid: int
+    correct: bool
+    transcript: str | None = None
+    intent: str | None = None
+    params: dict[str, Any] | None = None
+    note: str | None = None
+
+
+@app.post("/annotate/save")
+async def annotate_save(req: AnnotationRequest) -> dict[str, Any]:
+    m = _models_or_500()
+    m.datalog.annotate(
+        uid=req.uid, correct=req.correct,
+        transcript=req.transcript, intent=req.intent,
+        params=req.params, note=req.note,
+    )
+    return {"ok": True, "uid": req.uid}
+
+
+class DeleteRequest(BaseModel):
+    uid: int
+
+
+@app.post("/annotate/delete")
+async def annotate_delete(req: DeleteRequest) -> dict[str, Any]:
+    """Hard-delete every event, annotation, and audio file for the uid.
+    Irreversible — the UI shows a confirm prompt before calling this."""
+    m = _models_or_500()
+    report = m.datalog.delete_uid(req.uid)
+    _emit(f"[annotate] delete uid={req.uid} removed={report}")
+    return {"ok": True, "uid": req.uid, "removed": report}
+
+
+class DispatchRequest(BaseModel):
+    intent: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/annotate/dispatch")
+async def annotate_dispatch(req: DispatchRequest) -> dict[str, Any]:
+    """Run the dispatcher synchronously with the given intent + params.
+
+    Used by the annotator UI as a "test what would happen" button. Note
+    this calls the SAME handlers a real wake-word command would: opening
+    apps is harmless, but message/email/calendar/reminder/note will
+    actually create things in the user's data. The UI surfaces a
+    confirm() before invoking on side-effecting intents.
+    """
+    from localai.cli_dispatch import HANDLERS, handle_unknown
+
+    handler = HANDLERS.get(req.intent)
+    try:
+        if handler is None:
+            handle_unknown(req.intent, "")
+            return {"ok": False, "intent": req.intent,
+                    "result": f"unknown intent: {req.intent}"}
+        result = handler(req.params)
+        _emit(f"[annotate] dispatch intent={req.intent} ok=True result={result!r}")
+        return {"ok": True, "intent": req.intent, "result": str(result)}
+    except Exception as exc:
+        _emit(f"[annotate] dispatch intent={req.intent} ok=False error={exc!r}")
+        return {"ok": False, "intent": req.intent, "result": str(exc)}
+
+
+@app.get("/annotate/export")
+async def annotate_export() -> Response:
+    """Stream all annotated utterances as JSONL — ready for fine-tuning
+    or as the corpus for embedding+kNN."""
+    m = _models_or_500()
+    lines = []
+    for pair in m.datalog.iter_export_pairs():
+        lines.append(json.dumps(pair, ensure_ascii=False))
+    body = "\n".join(lines) + ("\n" if lines else "")
+    return Response(
+        content=body, media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="training_pairs.jsonl"'},
+    )
 
 
 class TTSRequest(BaseModel):

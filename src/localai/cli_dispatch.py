@@ -333,8 +333,8 @@ def handle_email(params: dict[str, Any]) -> str:
     return f"Email draft to {to}: {subject}"
 
 
-# Common spoken-name → canonical app-bundle-name aliases.
-# Add new entries when you hit one. Lowercase keys.
+# Spoken-name → third-party app bundle name. Resolved by `open -a`, which
+# accepts the canonical CFBundleName (works regardless of locale for these).
 _APP_ALIASES = {
     "vs code": "Visual Studio Code",
     "vscode": "Visual Studio Code",
@@ -345,14 +345,52 @@ _APP_ALIASES = {
     "powerpoint": "Microsoft PowerPoint",
     "outlook": "Microsoft Outlook",
     "teams": "Microsoft Teams",
-    "calc": "Calculator",
-    "kalkulator": "Calculator",
-    "przeglądarka": "Safari",
-    "poczta": "Mail",
-    "kalendarz": "Calendar",
-    "muzyka": "Music",
-    "ustawienia": "System Settings",
-    "ustawienia systemowe": "System Settings",
+}
+
+# Spoken-name → CFBundleIdentifier for Apple system apps. We have to use
+# bundle IDs because `open -a "Voice Memos"` and `open -a "Dyktafon"` both
+# fail on macOS — LaunchServices doesn't accept localized display names or
+# the human-friendly English names for built-in apps. Bundle IDs are stable
+# across locales and macOS versions.
+# Whisper-typo variants (e.g. "dyktofon" for "dyktafon") map to the same
+# bundle so STT errors don't break dispatch.
+_BUNDLE_ALIASES = {
+    "calc": "com.apple.calculator",
+    "calculator": "com.apple.calculator",
+    "kalkulator": "com.apple.calculator",
+    "calendar": "com.apple.iCal",
+    "kalendarz": "com.apple.iCal",
+    "mail": "com.apple.mail",
+    "poczta": "com.apple.mail",
+    "notes": "com.apple.Notes",
+    "notatki": "com.apple.Notes",
+    "reminders": "com.apple.reminders",
+    "przypomnienia": "com.apple.reminders",
+    "messages": "com.apple.MobileSMS",
+    "wiadomości": "com.apple.MobileSMS",
+    "maps": "com.apple.Maps",
+    "mapy": "com.apple.Maps",
+    "weather": "com.apple.weather",
+    "pogoda": "com.apple.weather",
+    "clock": "com.apple.clock",
+    "zegar": "com.apple.clock",
+    "music": "com.apple.Music",
+    "muzyka": "com.apple.Music",
+    "contacts": "com.apple.AddressBook",
+    "kontakty": "com.apple.AddressBook",
+    "passwords": "com.apple.Passwords",
+    "hasła": "com.apple.Passwords",
+    "home": "com.apple.Home",
+    "dom": "com.apple.Home",
+    "voice memos": "com.apple.VoiceMemos",
+    "dyktafon": "com.apple.VoiceMemos",
+    "dyktofon": "com.apple.VoiceMemos",  # Whisper typo
+    "system settings": "com.apple.systempreferences",
+    "settings": "com.apple.systempreferences",
+    "ustawienia": "com.apple.systempreferences",
+    "ustawienia systemowe": "com.apple.systempreferences",
+    "safari": "com.apple.Safari",
+    "przeglądarka": "com.apple.Safari",
 }
 
 
@@ -384,19 +422,29 @@ def handle_open_app(params: dict[str, Any]) -> str:
     if not app:
         raise RuntimeError("open_app needs app_name")
 
-    # 1. Direct open with the spoken name
+    key = app.lower()
+
+    # 1. Bundle-ID lookup for known Apple system apps. Try this first because
+    # `open -a` fails for built-ins on macOS regardless of locale or naming.
+    bundle = _BUNDLE_ALIASES.get(key)
+    if bundle:
+        rc = subprocess.run(["open", "-b", bundle], capture_output=True).returncode
+        if rc == 0:
+            return f"Opened {app}"
+
+    # 2. Direct open with the spoken name (works for most third-party apps).
     rc = subprocess.run(["open", "-a", app], capture_output=True).returncode
     if rc == 0:
         return f"Opened {app}"
 
-    # 2. Alias lookup
-    alias = _APP_ALIASES.get(app.lower())
+    # 3. Third-party alias lookup (canonical name → `open -a`).
+    alias = _APP_ALIASES.get(key)
     if alias:
         rc = subprocess.run(["open", "-a", alias], capture_output=True).returncode
         if rc == 0:
             return f"Opened {alias} (alias for '{app}')"
 
-    # 3. Spotlight search fallback
+    # 4. Spotlight search fallback.
     found = _find_app_via_spotlight(app)
     if found:
         rc = subprocess.run(["open", found], capture_output=True).returncode

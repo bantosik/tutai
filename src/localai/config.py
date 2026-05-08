@@ -10,13 +10,6 @@ import yaml
 
 
 @dataclass
-class HotkeyConfig:
-    dictation: str = "<cmd>+<shift>+d"
-    assistant: str = "<cmd>+<shift>+a"
-    dispatch: str = "<cmd>+<shift>+s"
-
-
-@dataclass
 class ModelConfig:
     whisper_model: str = "base"
     whisper_language: str | None = None  # None = auto-detect
@@ -40,6 +33,11 @@ class ModelConfig:
     llm_remote_url: str = ""
     llm_remote_api_key: str = ""
     llm_remote_model: str = ""
+    # Small model used by /intent_fast for simple-intent classification +
+    # structured-output param extraction. Resolved against the same remote
+    # URL/API key as `llm_remote_model`. Empty = no fast path; everything
+    # routes through the slower 32B /intent.
+    llm_intent_fast_model: str = ""
     tts_model: str = ""
     tts_config: str = ""
 
@@ -54,10 +52,45 @@ class AudioConfig:
 
 
 @dataclass
+class WakeConfig:
+    """Always-on wake-word listener settings."""
+
+    word: str = "hey_jarvis"
+    # 0.3 is permissive — openWakeWord's pre-trained models score lower for
+    # non-American-English pronunciation, so the published 0.5 cuts off
+    # legitimate fires. Raise toward 0.5+ if you hit false triggers.
+    threshold: float = 0.3
+    # End the command capture after this much continuous silence (post-voice).
+    # Trade-off: lower = snappier finalize, but mid-sentence stutters/breaths
+    # truncate the utterance. 1.2s tolerates natural pauses without making
+    # short commands feel laggy.
+    silence_duration: float = 1.2
+    # Hard cap on a single command capture, regardless of VAD.
+    max_command_duration: float = 12.0
+
+
+@dataclass
+class DataLoggingConfig:
+    """Append-only data capture for future model training/fine-tuning.
+
+    Off by default. When on, every voice-pipeline event (wake fire, command
+    capture, STT, intent, dispatch) lands in `events.jsonl` and the captured
+    audio is saved as a WAV under `audio/`. Stays entirely local.
+    """
+
+    enabled: bool = False
+    dir: str = "~/.local/share/localai/data"
+    save_audio: bool = True
+    # Files older than this are pruned on app start. 0 = never prune.
+    retention_days: int = 30
+
+
+@dataclass
 class AppConfig:
-    hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     models: ModelConfig = field(default_factory=ModelConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
+    wake: WakeConfig = field(default_factory=WakeConfig)
+    data_logging: DataLoggingConfig = field(default_factory=DataLoggingConfig)
     models_dir: str = "~/.local/share/localai/models"
     system_prompt: str = "You are a helpful assistant. Be concise."
 
@@ -74,13 +107,15 @@ def _merge_dict(base: dict, override: dict) -> dict:
 
 def _dict_to_config(data: dict) -> AppConfig:
     """Convert a flat/nested dict to AppConfig."""
-    hotkeys = HotkeyConfig(**data.get("hotkeys", {}))
     models = ModelConfig(**data.get("models", {}))
     audio = AudioConfig(**data.get("audio", {}))
+    wake = WakeConfig(**data.get("wake", {}))
+    data_logging = DataLoggingConfig(**data.get("data_logging", {}))
     return AppConfig(
-        hotkeys=hotkeys,
         models=models,
         audio=audio,
+        wake=wake,
+        data_logging=data_logging,
         models_dir=data.get("models_dir", AppConfig.models_dir),
         system_prompt=data.get("system_prompt", AppConfig.system_prompt),
     )

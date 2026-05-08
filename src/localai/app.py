@@ -1,190 +1,324 @@
-"""macOS menu bar application using rumps."""
+"""macOS menu bar app: always-on wake-word voice dispatch."""
 
 from __future__ import annotations
 
 import logging
+import os
+import sys
 import threading
+import webbrowser
 
+import numpy as np
+import objc
 import rumps
+from AppKit import NSImage, NSObject
+from PyObjCTools import AppHelper
 
 from localai.config import AppConfig
-from localai.hotkeys import HotkeyManager
+from localai.datalog import make_logger
 from localai.pipeline import Pipeline
+from localai.wake_listener import (
+    S_ARMED,
+    S_LISTENING,
+    S_PAUSED,
+    S_STOPPED,
+    WakeListener,
+)
 
 logger = logging.getLogger(__name__)
 
 
+class _ClickTarget(NSObject):
+    """NSObject that routes status-item clicks to a Python callable.
+
+    rumps doesn't expose the raw NSStatusItem button, so when we want a click
+    to do something other than open the menu (e.g. cancel) we need to set
+    `target`/`action` on the NSStatusItem's button — and the target must be
+    a real ObjC object.
+    """
+
+    def initWithCallback_(self, callback):
+        self = objc.super(_ClickTarget, self).init()
+        if self is None:
+            return None
+        self._callback = callback
+        return self
+
+    def click_(self, _sender) -> None:
+        try:
+            self._callback()
+        except Exception:
+            logger.exception("Status-item click handler failed")
+
+
+def _sf_symbol(name: str) -> NSImage | None:
+    """Build a template NSImage from an SF Symbol name (macOS 11+)."""
+    img = NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, "LocalAI")
+    if img is not None:
+        img.setTemplate_(True)
+    return img
+
+
+# Per-state SF Symbol mapping — template images are smaller than text and
+# slightly less likely to be hidden behind the notch on crowded menu bars.
+# `listening_busy` is used when LISTENING with in-flight workers.
+_STATE_ICONS = {
+    "listening": "waveform",
+    "listening_busy": "waveform.circle",
+    "armed": "mic.fill",
+    "paused": "pause.circle",
+    "stopped": "circle.slash",
+}
+
+
 class LocalAIApp(rumps.App):
-    """Menu bar application for LocalAI."""
-
     def __init__(self, config: AppConfig) -> None:
-        super().__init__("LocalAI", title="AI", quit_button=None)
+        # title="" — we render an SF Symbol icon in _setup; rumps.App
+        # falls back to the name if both title and image are empty so we
+        # need to keep title cleared explicitly when we swap states.
+        super().__init__("LocalAI", title="", quit_button=None)
         self.config = config
-        self.pipeline = Pipeline(config)
-        self.hotkey_manager = HotkeyManager(config.hotkeys)
+        # Single shared data logger — captures voice-pipeline events for
+        # later model training. NullLogger when data_logging.enabled=false
+        # (so call sites don't need to branch).
+        self._datalog = make_logger(config.data_logging)
+        self.pipeline = Pipeline(config, data_logger=self._datalog)
 
-        # Menu items
-        self._status_item = rumps.MenuItem("Status: Loading...")
-        self._mode_item = rumps.MenuItem(
-            f"Mode: {'server' if self.pipeline.server_url else 'local'}"
-        )
-        self._dictation_item = rumps.MenuItem(
-            f"Dictation [{config.hotkeys.dictation}]",
-            callback=self._manual_dictation,
-        )
-        self._assistant_item = rumps.MenuItem(
-            f"Assistant [{config.hotkeys.assistant}]",
-            callback=self._manual_assistant,
-        )
-        self._dispatch_item = rumps.MenuItem(
-            f"Dispatch [{config.hotkeys.dispatch}]",
-            callback=self._manual_dispatch,
+        self._status_item = rumps.MenuItem("Status: starting…")
+        self._pause_item = rumps.MenuItem("Pause Listening", callback=self._toggle_pause)
+        self._cancel_item = rumps.MenuItem("Cancel Command", callback=self._on_cancel_menu)
+        # Disabled until ARMED/PROCESSING — set_callback(None) auto-greys it.
+        self._cancel_item.set_callback(None)
+        self._annotate_item = rumps.MenuItem(
+            "Open Annotator", callback=self._open_annotator
         )
 
         self.menu = [
             self._status_item,
-            self._mode_item,
             None,
-            self._dictation_item,
-            self._assistant_item,
-            self._dispatch_item,
+            self._pause_item,
+            self._cancel_item,
+            self._annotate_item,
             None,
             rumps.MenuItem("Quit", callback=self._quit),
         ]
 
+        self._wake_listener: WakeListener | None = None
+        self._click_target: _ClickTarget | None = None
+
+        # Per-utterance menu rows. Each in-flight utterance gets an
+        # NSMenuItem inserted just below the status row, updated in-place
+        # as it moves through Queued → Transcribing → Classifying →
+        # Dispatching. uid comes from WakeListener so it joins the
+        # data-log events for the same command.
+        self._utterance_items: dict[int, rumps.MenuItem] = {}
+
     def run(self, **kwargs) -> None:
-        """Start the app with setup callback."""
-        # Use a timer to kick off setup after the run loop starts
+        # Defer setup until the run loop is up so AppKit calls land on main.
         self._setup_timer = rumps.Timer(self._setup, 0.1)
         self._setup_timer.start()
         super().run(**kwargs)
 
-    def _setup(self, _timer: rumps.Timer) -> None:
-        """Initialize models and hotkeys after the run loop starts."""
-        _timer.stop()
+    # ── setup ────────────────────────────────────────────────────────────
 
-        # Load models in background
-        thread = threading.Thread(
-            target=self.pipeline.load_models,
-            args=(self._update_status,),
-            daemon=True,
+    def _setup(self, timer: rumps.Timer) -> None:
+        timer.stop()
+        self._click_target = _ClickTarget.alloc().initWithCallback_(self._on_icon_cancel)
+        # Install the initial menu-bar icon now that _nsapp exists.
+        self._set_icon("listening")
+        threading.Thread(target=self._bootstrap, daemon=True).start()
+
+    def _set_icon(self, state: str) -> None:
+        """Swap the status-item image to the SF Symbol matching `state`.
+
+        rumps' icon setter routes through `setStatusBarIcon` + a
+        `fallbackOnName` step that re-adds the app name as text whenever the
+        title is empty AND the image hasn't been pushed yet, leaving us
+        with a stale "LocalAI" string. We bypass that here by setting the
+        image directly on NSStatusItem and then explicitly clearing the
+        title — guarantees icon-only rendering.
+        """
+        symbol = _STATE_ICONS.get(state, "waveform")
+        img = _sf_symbol(symbol)
+        try:
+            nsstatusitem = self._nsapp.nsstatusitem
+        except AttributeError:
+            return
+        if img is None:
+            print(f"[icon] symbol={symbol!r} unavailable; falling back to text",
+                  file=sys.stderr, flush=True)
+            nsstatusitem.setImage_(None)
+            nsstatusitem.setTitle_("AI")
+            return
+        self._icon_nsimage = img
+        nsstatusitem.setImage_(img)
+        nsstatusitem.setTitle_("")
+        print(
+            f"[icon] state={state} symbol={symbol} size={tuple(img.size())}",
+            file=sys.stderr, flush=True,
         )
-        thread.start()
 
-        # Wire up hotkeys
-        self.hotkey_manager.on_dictation_start = self._on_dictation_start
-        self.hotkey_manager.on_dictation_stop = self._on_dictation_stop
-        self.hotkey_manager.on_assistant_start = self._on_assistant_start
-        self.hotkey_manager.on_assistant_stop = self._on_assistant_stop
-        self.hotkey_manager.on_dispatch_start = self._on_dispatch_start
-        self.hotkey_manager.on_dispatch_stop = self._on_dispatch_stop
-        self.hotkey_manager.start()
+    def _bootstrap(self) -> None:
+        self.pipeline.load_models(self._update_status)
+        if not self.pipeline.is_ready:
+            return
+        self._wake_listener = WakeListener(
+            audio_config=self.config.audio,
+            wake_word=self.config.wake.word,
+            wake_threshold=self.config.wake.threshold,
+            command_silence_s=self.config.wake.silence_duration,
+            max_command_s=self.config.wake.max_command_duration,
+            on_state_change=self._on_state_change,
+            on_command_audio=self._on_command_audio,
+            data_logger=self._datalog,
+        )
+        self._wake_listener.start()
+
+    # ── state / UI ───────────────────────────────────────────────────────
+
+    def _on_state_change(self, state: str, inflight: int = 0) -> None:
+        # WakeListener fires this from its audio thread or worker thread;
+        # bounce to main before touching AppKit.
+        AppHelper.callAfter(self._apply_state, state, inflight)
+
+    def _apply_state(self, state: str, inflight: int) -> None:
+        if state == S_LISTENING:
+            label = (
+                f"Status: listening · {inflight} processing"
+                if inflight > 0
+                else "Status: listening"
+            )
+            icon_state = "listening_busy" if inflight > 0 else "listening"
+        elif state == S_ARMED:
+            label = "Status: armed — speak"
+            icon_state = "armed"
+        elif state == S_PAUSED:
+            label = "Status: paused"
+            icon_state = "paused"
+        elif state == S_STOPPED:
+            label = "Status: stopped"
+            icon_state = "stopped"
+        else:
+            label = f"Status: {state}"
+            icon_state = "listening"
+
+        self._status_item.title = label
+        self._set_icon(icon_state)
+
+        # Cancel only meaningful while ARMED — once a worker is dispatched,
+        # the STT/LLM call is in flight and not cleanly cancellable.
+        if state == S_ARMED:
+            self._cancel_item.set_callback(self._on_cancel_menu)
+        else:
+            self._cancel_item.set_callback(None)
+
+        self._pause_item.title = "Resume Listening" if state == S_PAUSED else "Pause Listening"
+
+        self._apply_click_intercept(state)
+
+    def _apply_click_intercept(self, state: str) -> None:
+        """When ARMED, single click on the menu-bar icon cancels the capture
+        and the menu is suppressed. Otherwise the menu pops normally."""
+        nsstatusitem = self._nsapp.nsstatusitem
+        button = nsstatusitem.button()
+        if state == S_ARMED:
+            nsstatusitem.setMenu_(None)
+            button.setTarget_(self._click_target)
+            button.setAction_("click:")
+        else:
+            mainmenu = self._nsapp._app["_menu"]
+            nsstatusitem.setMenu_(mainmenu._menu)
+            button.setTarget_(None)
+            button.setAction_(None)
 
     def _update_status(self, status: str) -> None:
-        """Update the status menu item (thread-safe via rumps)."""
+        # Used during model-loading bootstrap (no utterance yet). Once the
+        # listener takes over, per-utterance status flows through the
+        # _utterance_status path below.
+        AppHelper.callAfter(self._set_status_label, status)
+
+    def _set_status_label(self, status: str) -> None:
         self._status_item.title = f"Status: {status}"
-        # Brief title indicator
-        if "Recording" in status:
-            self.title = "AI [REC]"
-        elif (
-            "Transcribing" in status
-            or "Thinking" in status
-            or "Classifying" in status
-            or "Dispatching" in status
-        ):
-            self.title = "AI ..."
-        elif "Error" in status:
-            self.title = "AI [!]"
+
+    # ── per-utterance UI ─────────────────────────────────────────────────
+
+    def _add_utterance_item(self, uid: int, label: str) -> None:
+        """Insert a new menu row for an in-flight utterance, right after the
+        status row. Runs on main thread."""
+        item = rumps.MenuItem(f"#{uid + 1} {label}")
+        try:
+            nsmenu = self._nsapp._app["_menu"]._menu
+            # Status item lives at index 0; insert each new utterance row
+            # directly below it. Older in-flight rows shift down.
+            nsmenu.insertItem_atIndex_(item._menuitem, 1)
+        except Exception:
+            logger.exception("Failed to insert utterance menu item")
+            return
+        self._utterance_items[uid] = item
+
+    def _update_utterance_item(self, uid: int, label: str) -> None:
+        """Update the label of an existing utterance row. Runs on main thread."""
+        item = self._utterance_items.get(uid)
+        if item is None:
+            return
+        item.title = f"#{uid + 1} {label}"
+
+    def _remove_utterance_item(self, uid: int) -> None:
+        """Remove an utterance row. Runs on main thread."""
+        item = self._utterance_items.pop(uid, None)
+        if item is None:
+            return
+        try:
+            nsmenu = self._nsapp._app["_menu"]._menu
+            nsmenu.removeItem_(item._menuitem)
+        except Exception:
+            logger.exception("Failed to remove utterance menu item")
+
+    # ── callbacks ────────────────────────────────────────────────────────
+
+    def _on_command_audio(self, audio: np.ndarray, uid: int) -> None:
+        """Runs on the WakeListener worker thread. `uid` is minted by the
+        listener and shared with the data log, so menu rows and
+        events.jsonl entries use matching ids. Surfaces a per-utterance
+        menu row, runs the pipeline with a status callback that updates
+        *that* row, and removes the row when done."""
+        AppHelper.callAfter(self._add_utterance_item, uid, "Queued")
+
+        def on_status(status: str) -> None:
+            AppHelper.callAfter(self._update_utterance_item, uid, status)
+
+        try:
+            self.pipeline.process_command(audio, on_status, uid=uid)
+        finally:
+            AppHelper.callAfter(self._remove_utterance_item, uid)
+
+    def _toggle_pause(self, _sender: rumps.MenuItem) -> None:
+        if self._wake_listener is None:
+            return
+        if self._wake_listener.is_paused:
+            self._wake_listener.resume()
         else:
-            self.title = "AI"
+            self._wake_listener.pause()
 
-    def _on_dictation_start(self) -> None:
-        if not self.pipeline.is_ready:
-            return
-        self._update_status("Recording (dictation)...")
-        self.pipeline.start_recording()
+    def _on_cancel_menu(self, _sender: rumps.MenuItem) -> None:
+        if self._wake_listener is not None:
+            self._wake_listener.cancel()
 
-    def _on_dictation_stop(self) -> None:
-        if not self.pipeline.is_ready:
-            return
-        threading.Thread(
-            target=self.pipeline.run_dictation,
-            args=(self._update_status,),
-            daemon=True,
-        ).start()
+    def _open_annotator(self, _sender: rumps.MenuItem) -> None:
+        """Open the localai-server annotation UI in the user's default browser.
+        Uses LOCALAI_SERVER if set (talking to whichever server the menu app
+        is actually using), else the standard 127.0.0.1:8765 default."""
+        base = os.environ.get("LOCALAI_SERVER", "http://127.0.0.1:8765").rstrip("/")
+        try:
+            webbrowser.open(f"{base}/annotate")
+        except Exception:
+            logger.exception("failed to open annotator URL")
 
-    def _on_assistant_start(self) -> None:
-        if not self.pipeline.is_ready:
-            return
-        self._update_status("Recording (assistant)...")
-        self.pipeline.start_recording()
-
-    def _on_assistant_stop(self) -> None:
-        if not self.pipeline.is_ready:
-            return
-        threading.Thread(
-            target=self.pipeline.run_assistant,
-            args=(self._update_status,),
-            daemon=True,
-        ).start()
-
-    def _on_dispatch_start(self) -> None:
-        if not self.pipeline.is_ready:
-            return
-        self._update_status("Recording (dispatch)...")
-        self.pipeline.start_recording()
-
-    def _on_dispatch_stop(self) -> None:
-        if not self.pipeline.is_ready:
-            return
-        threading.Thread(
-            target=self.pipeline.run_dispatch,
-            args=(self._update_status,),
-            daemon=True,
-        ).start()
-
-    def _manual_dictation(self, _sender: rumps.MenuItem) -> None:
-        """Manual trigger: start recording, stop after VAD silence."""
-        if not self.pipeline.is_ready:
-            rumps.notification("LocalAI", "", "Models still loading...")
-            return
-
-        def _run():
-            self._update_status("Recording (dictation)...")
-            self.pipeline.start_recording()
-            self.pipeline.recorder.wait_for_stop()
-            self.pipeline.run_dictation(self._update_status)
-
-        threading.Thread(target=_run, daemon=True).start()
-
-    def _manual_assistant(self, _sender: rumps.MenuItem) -> None:
-        """Manual trigger: start recording, stop after VAD silence."""
-        if not self.pipeline.is_ready:
-            rumps.notification("LocalAI", "", "Models still loading...")
-            return
-
-        def _run():
-            self._update_status("Recording (assistant)...")
-            self.pipeline.start_recording()
-            self.pipeline.recorder.wait_for_stop()
-            self.pipeline.run_assistant(self._update_status)
-
-        threading.Thread(target=_run, daemon=True).start()
-
-    def _manual_dispatch(self, _sender: rumps.MenuItem) -> None:
-        """Manual trigger: start recording, stop after VAD silence, dispatch."""
-        if not self.pipeline.is_ready:
-            rumps.notification("LocalAI", "", "Models still loading...")
-            return
-
-        def _run():
-            self._update_status("Recording (dispatch)...")
-            self.pipeline.start_recording()
-            self.pipeline.recorder.wait_for_stop()
-            self.pipeline.run_dispatch(self._update_status)
-
-        threading.Thread(target=_run, daemon=True).start()
+    def _on_icon_cancel(self) -> None:
+        if self._wake_listener is not None:
+            self._wake_listener.cancel()
 
     def _quit(self, _sender: rumps.MenuItem) -> None:
-        self.hotkey_manager.stop()
+        if self._wake_listener is not None:
+            self._wake_listener.stop()
         rumps.quit_application()

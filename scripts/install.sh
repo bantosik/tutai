@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Install the LocalAI menu-bar app as a per-user launchd LaunchAgent.
+#
+# Idempotent — safe to re-run after pulling new code or editing config.
+# It rewrites the plist with the current paths, then bootouts + bootstraps
+# + kickstarts the agent so the new code is picked up immediately.
+#
+# Pairs with scripts/uninstall.sh.
+#
+# This installs ONLY the menu-bar app (com.localai.menubar). The
+# localai-server LaunchAgent (com.localai.server) is set up separately —
+# the menu app expects it to be reachable at $LOCALAI_SERVER.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+VENV_PYTHON="$PROJECT_ROOT/.venv/bin/python"
+LABEL="com.localai.menubar"
+DOMAIN="gui/$(id -u)"
+PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
+
+if [ ! -x "$VENV_PYTHON" ]; then
+    echo "ERROR: $VENV_PYTHON not found." >&2
+    echo "       Run 'uv venv && uv sync' in $PROJECT_ROOT first." >&2
+    exit 1
+fi
+
+mkdir -p "$HOME/Library/LaunchAgents"
+
+cat > "$PLIST_PATH" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${LABEL}</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>${VENV_PYTHON}</string>
+        <string>-m</string>
+        <string>localai</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>${PROJECT_ROOT}</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>${HOME}</string>
+        <key>PATH</key>
+        <string>${PROJECT_ROOT}/.venv/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>LOCALAI_SERVER</key>
+        <string>http://127.0.0.1:8765</string>
+    </dict>
+
+    <!-- Launch automatically when the user logs in. -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Respawn on non-zero exit (e.g. crash) but NOT on a clean exit
+         (so the menu's Quit button actually quits and stays quit). -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+
+    <!-- Don't relaunch faster than this — gives time to run interactively
+         during development without launchd fighting you. -->
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <!-- Same log file the manual 'python -m localai > /tmp/localai-app.log'
+         workflow uses, so debugging looks the same regardless of how it
+         was launched. -->
+    <key>StandardOutPath</key>
+    <string>/tmp/localai-app.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/tmp/localai-app.log</string>
+</dict>
+</plist>
+EOF
+
+# Reload: bootout returns non-zero when the agent isn't currently loaded,
+# which is fine on a first-time install — silence it.
+launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
+launchctl bootstrap "${DOMAIN}" "$PLIST_PATH"
+launchctl kickstart -k "${DOMAIN}/${LABEL}"
+
+cat <<EOF
+
+✓ Installed: $PLIST_PATH
+✓ The menu bar app will launch at every login (and is starting now).
+
+Useful commands (full list in CLAUDE.md):
+  Restart:    launchctl kickstart -k ${DOMAIN}/${LABEL}
+  Stop:       launchctl bootout ${DOMAIN}/${LABEL}
+  Status:     launchctl print ${DOMAIN}/${LABEL} | head -20
+  Logs:       tail -f /tmp/localai-app.log
+  Uninstall:  scripts/uninstall.sh
+EOF

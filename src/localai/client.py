@@ -91,6 +91,16 @@ def intent(url: str, text: str, system: str | None = None) -> dict[str, Any]:
         return r.json()
 
 
+def intent_fast(url: str, text: str) -> dict[str, Any]:
+    """Two-stage intent via small model + structured outputs. Server-side
+    falls back to the regular /intent (32B) if the fast path fails or the
+    classified intent is in the "complex" set."""
+    with _client(url) as c:
+        r = c.post("/intent_fast", json={"text": text})
+        r.raise_for_status()
+        return r.json()
+
+
 def tts_to_bytes(url: str, text: str) -> bytes:
     """Return WAV bytes for the synthesized audio."""
     with _client(url) as c:
