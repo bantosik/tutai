@@ -29,7 +29,7 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +95,17 @@ class _Models:
             save_audio=False,  # server doesn't capture audio itself
             retention_days=0,  # don't prune from server side
         )
+        # Server-side skill registry — read-only mirror of what the menu
+        # app loads. Used by `/skills` (annotator dropdown) and
+        # `/annotate/stats` (per-skill activation/miss counts). Same files,
+        # same hot reload, separate instance — keeps client/server
+        # decoupled.
+        from localai.skills import SkillRegistry
+        try:
+            self.skills = SkillRegistry(watch=True, poll_s=2.0)
+        except Exception:
+            logger.exception("server-side SkillRegistry init failed")
+            self.skills = None  # type: ignore[assignment]
 
     def _stt_lock_for(self, key: tuple[str, str]) -> threading.Lock:
         with self._stt_dict_lock:
@@ -609,6 +620,17 @@ _ANNOTATE_HTML = """<!DOCTYPE html>
                      font-size: 13px; font-family: ui-monospace, Menlo, monospace; }
   .dispatch-result.ok  { background: #5fb36422; border-left: 3px solid #5fb364; }
   .dispatch-result.bad { background: #e85a5a22; border-left: 3px solid #e85a5a; }
+  .stats { display: flex; gap: 16px; flex-wrap: wrap; margin: 12px 0;
+           padding: 10px; background: #8881; border-radius: 6px;
+           font-size: 12px; }
+  .stats table { border-collapse: collapse; }
+  .stats th, .stats td { padding: 2px 8px; text-align: left;
+                          border-bottom: 1px solid #8883; }
+  .stats th { font-weight: 600; }
+  .stats td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .stats .miss-sample { font-family: ui-monospace, Menlo, monospace;
+                         font-size: 11px; color: #888; max-width: 600px; }
+  .stats details summary { cursor: pointer; }
 </style>
 </head>
 <body>
@@ -619,21 +641,78 @@ _ANNOTATE_HTML = """<!DOCTYPE html>
     <button onclick="load()">Refresh</button>
     <button onclick="exportAll()">Export training pairs</button>
   </div>
+  <div id="stats" class="stats" style="display:none"></div>
   <div id="list"></div>
 
 <script>
+// Legacy intent vocabulary — used when a row was classified by gemma /
+// Qwen (no skill trigger). Skill rows use the dynamic SKILLS list, fetched
+// from /skills.
 const INTENTS = ["note","reminder","calendar","message","email","timer",
   "alarm","search","open_app","weather","system","speak","unknown"];
+let SKILLS = [];  // populated by load() from /skills
 
 async function load() {
-  const r = await fetch("/annotate/events?limit=100");
-  const data = await r.json();
+  // Fetch events, skills, and stats in parallel — annotator UI is read-
+  // heavy, this keeps the page responsive even with hundreds of events.
+  const [evRes, skRes, stRes] = await Promise.all([
+    fetch("/annotate/events?limit=100"),
+    fetch("/skills"),
+    fetch("/annotate/stats?days=7"),
+  ]);
+  const data = await evRes.json();
+  const sk = await skRes.json();
+  const st = await stRes.json();
+  SKILLS = (sk.skills || []).map(s => s.name);
+  renderStats(st);
   document.getElementById("stat").textContent =
     `${data.length} utterance(s) · ` +
-    `${data.filter(u => u.annotation).length} annotated`;
+    `${data.filter(u => u.annotation).length} annotated · ` +
+    `${SKILLS.length} skill(s) loaded`;
   const list = document.getElementById("list");
   list.innerHTML = "";
   for (const u of data) list.appendChild(renderRow(u));
+}
+
+function renderStats(st) {
+  const panel = document.getElementById("stats");
+  if (!st || !st.skills) { panel.style.display = "none"; return; }
+  const rows = (st.skills || []).map(s => `
+    <tr>
+      <td>${escapeHtml(s.skill)}${s.loaded ? "" : " <em>(unloaded)</em>"}</td>
+      <td class="num">${s.activation}</td>
+      <td class="num">${s.confusion_in}</td>
+      <td class="num">${s.confusion_out}</td>
+    </tr>`).join("");
+  const missSample = (st.trigger_misses?.sample || [])
+    .slice(0, 5)
+    .map(m => `<div class="miss-sample">#${m.uid} → ${escapeHtml(m.prefix_text || "")}</div>`)
+    .join("");
+  const conf = (st.confusion_pairs || []).slice(0, 5).map(c =>
+    `<div class="miss-sample">#${c.uid}: ${escapeHtml(c.from)} → ${escapeHtml(c.to)}</div>`
+  ).join("");
+  panel.innerHTML = `
+    <div>
+      <strong>Skill activity (last ${st.since_days}d)</strong>
+      <table>
+        <tr><th>skill</th><th>fired</th><th>→fixed</th><th>fixed→</th></tr>
+        ${rows || '<tr><td colspan="4"><em>no activity</em></td></tr>'}
+      </table>
+    </div>
+    <div>
+      <strong>Trigger misses: ${st.trigger_misses?.count || 0}</strong>
+      <details><summary>recent prefixes</summary>
+        ${missSample || '<em>none</em>'}
+      </details>
+    </div>
+    <div>
+      <strong>Confusion pairs</strong>
+      <details><summary>recent fixes</summary>
+        ${conf || '<em>none</em>'}
+      </details>
+    </div>
+  `;
+  panel.style.display = "flex";
 }
 
 function renderRow(u) {
@@ -652,9 +731,24 @@ function renderRow(u) {
   const audioPath = (u.has_audio || (u.capture || {}).audio)
     ? `/annotate/audio/${u.uid}` : null;
 
+  // Skill-triggered utterances skip intent classification entirely — they
+  // have no `intent` event in the log, only `dispatch.intent` like
+  // "skill:dictation" or "trigger:note" (older format). Fall back to
+  // dispatch's intent string and pretty-print: strip the "skill:"/"trigger:"
+  // prefix and tag the path as "skill" so the row still tells the story.
+  const dispatchIntent = dispatch.intent || "";
+  const isSkill = dispatchIntent.startsWith("skill:") || dispatchIntent.startsWith("trigger:");
+  const skillName = isSkill ? dispatchIntent.split(":", 2)[1] : "";
+  const displayIntent = intent.intent || (isSkill ? skillName : "?");
+  const displayPath = intent.path || (isSkill ? "skill" : "?");
+  const displayDuration = intent.duration_ms || dispatch.duration_ms || 0;
+
   // Effective intent/params for the row-level Dispatch button: annotation
-  // overrides win over the original pipeline output.
-  const effIntent = (ann && ann.intent) || intent.intent || "unknown";
+  // overrides win over the original pipeline output. For skill rows, the
+  // dispatch button uses the skill's display name so re-runs go through
+  // the same legacy HANDLERS pathway (good enough for now — re-firing a
+  // skill from the annotator isn't in scope yet).
+  const effIntent = (ann && ann.intent) || intent.intent || (isSkill ? skillName : "unknown");
   const effParams = (ann && ann.params) || intent.params || {};
   row.dataset.intent = effIntent;
   row.dataset.params = JSON.stringify(effParams);
@@ -662,18 +756,24 @@ function renderRow(u) {
   const meta = [
     `#${u.uid}`,
     (u.capture||{}).ts || "",
-    `path: ${intent.path || "?"}`,
-    `${intent.duration_ms || 0}ms`,
+    `path: ${displayPath}`,
+    `${displayDuration}ms`,
   ].filter(Boolean).join(" · ");
 
   const dispatchBadge = dispatch.ok === true ? '<span class="badge ok">ok</span>'
     : dispatch.ok === false ? '<span class="badge bad">fail</span>' : "";
 
+  // Pipeline line: for skill rows, render "skill:NAME → result". For
+  // legacy intent rows, the original "intent(params) → result" form.
+  const pipelineBody = isSkill
+    ? `<strong>skill:${escapeHtml(skillName)}</strong>`
+    : `${escapeHtml(intent.intent || "?")}(${escapeHtml(JSON.stringify(intent.params || {}))})`;
+
   row.innerHTML = `
     <div class="meta">${meta}</div>
     <div class="transcript">${escapeHtml(stt.text || "(no transcript)")}</div>
     <div class="pipeline">
-      ${escapeHtml(intent.intent || "?")}(${escapeHtml(JSON.stringify(intent.params || {}))})
+      ${pipelineBody}
       ${dispatchBadge}
       ${dispatch.result ? "→ " + escapeHtml(dispatch.result) : ""}
     </div>
@@ -689,11 +789,19 @@ function renderRow(u) {
       <label>Transcript</label>
       <input type="text" data-field="transcript"
              value="${escapeAttr(ann?.transcript ?? stt.text ?? "")}">
-      <label>Intent</label>
+      <label>Intent (legacy classifier)</label>
       <select data-field="intent">
         ${INTENTS.map(i => {
           const sel = (ann?.intent ?? intent.intent) === i ? " selected" : "";
           return `<option value="${i}"${sel}>${i}</option>`;
+        }).join("")}
+      </select>
+      <label>Expected skill ${isSkill ? `(was: <strong>${escapeHtml(skillName)}</strong>)` : ""}</label>
+      <select data-field="expected_skill">
+        <option value="">(no skill — legacy intent path)</option>
+        ${SKILLS.map(s => {
+          const sel = (ann?.expected_skill ?? skillName) === s ? " selected" : "";
+          return `<option value="${s}"${sel}>${s}</option>`;
         }).join("")}
       </select>
       <label>Params (JSON)</label>
@@ -738,10 +846,12 @@ async function saveFix(uid, btn) {
     btn.disabled = false;
     return;
   }
+  const expectedSkill = form.querySelector('[data-field="expected_skill"]').value;
   const body = {
     uid, correct: false,
     transcript: form.querySelector('[data-field="transcript"]').value,
     intent: form.querySelector('[data-field="intent"]').value,
+    expected_skill: expectedSkill || undefined,
     params,
     note: form.querySelector('[data-field="note"]').value || undefined,
   };
@@ -874,11 +984,234 @@ async def annotate_audio(uid: int) -> Response:
     return Response(content=data, media_type="audio/wav")
 
 
+class SkillClassifyRequest(BaseModel):
+    text: str
+
+
+@app.post("/skills/classify")
+async def skills_classify(req: SkillClassifyRequest) -> dict[str, Any]:
+    """Classify the user's voice command into one of the loaded skills, or
+    'none' if nothing applies.
+
+    Replaces the per-skill regex trigger registry with a single small-LLM
+    classifier. gemma sees each skill's `name` + `description` from
+    frontmatter and picks one with `choice` constraint — robust to natural
+    phrasing, no regex tuning, scales linearly with skill count.
+
+    On 'none', the caller falls through to the legacy /intent_fast →
+    /intent → HANDLERS path. On any error (model unavailable, registry
+    empty), returns 'none' with a `reason:` so the client can decide
+    whether to escalate or drop.
+    """
+    m = _models_or_500()
+    if m.skills is None:
+        return {"name": "none", "reason": "registry unavailable"}
+
+    fast_model = m.config.models.llm_intent_fast_model.strip()
+    if not fast_model:
+        return {"name": "none", "reason": "fast model not configured"}
+
+    skill_objs = [m.skills.get(n) for n in m.skills.names()]
+    skills = [s for s in skill_objs if s is not None]
+    if not skills:
+        return {"name": "none", "reason": "no skills loaded"}
+
+    # System prompt — describe each skill so gemma understands what each
+    # name means. Triggers are included as concrete examples but the
+    # classifier isn't bound to them (semantic match, not regex).
+    skill_lines = []
+    for s in skills:
+        triggers_hint = ", ".join(f'"{t}"' for t in s.triggers[:5]) if s.triggers else ""
+        skill_lines.append(
+            f"- {s.name}: {s.description}"
+            + (f"\n  examples: {triggers_hint}" if triggers_hint else "")
+        )
+    system = (
+        "You classify a voice command (Polish or English) into one of the "
+        "skills below based on the user's intent. If no skill clearly "
+        "applies, pick 'none' and the command will be handled by a generic "
+        "intent classifier.\n\n"
+        "Skills:\n"
+        + "\n".join(skill_lines)
+        + "\n- none: when no skill above clearly applies\n\n"
+        "Reply with the skill name only."
+    )
+    labels = [s.name for s in skills] + ["none"]
+
+    try:
+        ep = resolve_llm_backend(m.config.models)
+    except Exception as exc:
+        logger.exception("resolve_llm_backend failed in skills/classify")
+        return {"name": "none", "reason": f"backend unavailable: {exc}"}
+
+    try:
+        with measure("skills.classify", model=fast_model) as mt:
+            label_raw = await _oml_constrained(
+                endpoint_url=ep.url,
+                api_key=ep.api_key,
+                model=fast_model,
+                system=system,
+                user=req.text,
+                constraint={"choice": labels},
+                max_tokens=16,
+            )
+            label = _strip_chat_end_tokens(label_raw)
+            mt["label"] = label
+    except Exception as exc:
+        logger.warning("skills.classify failed: %s", exc)
+        return {"name": "none", "reason": str(exc)}
+
+    if label not in labels:
+        # gemma went off-rails despite choice constraint (rare; usually
+        # extra whitespace handled by _strip_chat_end_tokens). Treat as
+        # none rather than guess.
+        _emit(f"[skills.classify] in={req.text!r} label={label!r} (off-rails) → none")
+        return {"name": "none", "reason": f"unexpected label: {label!r}"}
+
+    _emit(f"[skills.classify] in={req.text!r} → {label}")
+    return {"name": label}
+
+
+@app.get("/skills")
+def list_skills() -> dict[str, Any]:
+    """Enumerate the skill registry — used by the annotator dropdown to
+    let users mark which skill *should* have triggered when they're
+    fixing a row. Reflects whatever's currently loaded (built-ins + user
+    overrides), updates with the watcher's hot reload."""
+    m = _models_or_500()
+    if m.skills is None:
+        return {"skills": []}
+    out = []
+    for name in sorted(m.skills.names()):
+        skill = m.skills.get(name)
+        if skill is None:
+            continue
+        out.append({
+            "name": skill.name,
+            "description": skill.description,
+            "triggers": list(skill.triggers),
+            "dispatch_kind": skill.kind,
+            "permissions": list(skill.permissions),
+        })
+    return {"skills": out}
+
+
+@app.get("/annotate/stats")
+def annotate_stats(days: int = 7) -> dict[str, Any]:
+    """Per-skill activation, trigger-miss, and confusion stats over the
+    last `days` days.
+
+    Three numbers per skill matter for "is the regex registry good
+    enough":
+      - `activation`: how many times this skill actually fired (dispatch
+        event with intent="skill:<name>" or legacy "trigger:<name>").
+      - `confusion_in`: how many annotations renamed *another* row
+        TO this skill ("user said it should have been me").
+      - `confusion_out`: how many annotations renamed THIS skill
+        elsewhere ("user said this row was wrongly classified as me").
+
+    Plus registry-wide:
+      - `trigger_misses`: count of `trigger_miss` events. Sample of
+        recent prefixes included so you can eyeball what the regex
+        misses.
+    """
+    from datetime import timedelta
+    m = _models_or_500()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, days))).isoformat()
+
+    activation: dict[str, int] = {}
+    misses: list[dict[str, Any]] = []
+    miss_count = 0
+
+    # Pull events newest-first, stop scanning when we hit the cutoff.
+    events = m.datalog._read_jsonl(m.datalog._events_path)  # type: ignore[attr-defined]
+    for ev in events:
+        ts = ev.get("ts", "")
+        if ts < cutoff:
+            continue
+        t = ev.get("type")
+        if t == "dispatch":
+            intent = ev.get("intent", "")
+            if intent.startswith("skill:") or intent.startswith("trigger:"):
+                name = intent.split(":", 1)[1]
+                activation[name] = activation.get(name, 0) + 1
+        elif t == "trigger_miss":
+            miss_count += 1
+            if len(misses) < 30:  # sample, not the full list
+                misses.append({
+                    "uid": ev.get("uid"),
+                    "ts": ts,
+                    "prefix_text": ev.get("prefix_text", ""),
+                    "skill_count": ev.get("skill_count", 0),
+                })
+
+    # Confusion: walk annotations, look up the corresponding dispatch
+    # event to see what the row's *original* skill was. (joins by uid)
+    confusion_in: dict[str, int] = {}
+    confusion_out: dict[str, int] = {}
+    confusion_pairs: list[dict[str, Any]] = []
+    annotations = m.datalog._read_jsonl(m.datalog._annotations_path)  # type: ignore[attr-defined]
+    dispatch_by_uid: dict[int, str] = {}
+    for ev in events:
+        if ev.get("type") == "dispatch":
+            uid = ev.get("uid")
+            if uid is not None:
+                dispatch_by_uid[uid] = ev.get("intent", "")
+    for ann in annotations:
+        ts = ann.get("ts", "")
+        if ts < cutoff:
+            continue
+        expected = ann.get("expected_skill")
+        if not expected:
+            continue
+        uid = ann.get("uid")
+        original_intent = dispatch_by_uid.get(uid, "")
+        original_skill = (
+            original_intent.split(":", 1)[1]
+            if original_intent.startswith(("skill:", "trigger:"))
+            else None
+        )
+        confusion_in[expected] = confusion_in.get(expected, 0) + 1
+        if original_skill and original_skill != expected:
+            confusion_out[original_skill] = confusion_out.get(original_skill, 0) + 1
+            confusion_pairs.append({
+                "uid": uid, "from": original_skill, "to": expected,
+                "ts": ts,
+            })
+
+    # Build per-skill rows, including currently-loaded skills with zero
+    # activation (so dead skills are visible).
+    loaded = []
+    if m.skills is not None:
+        loaded = sorted(m.skills.names())
+    rows = []
+    for name in sorted(set(loaded) | set(activation.keys())
+                       | set(confusion_in.keys()) | set(confusion_out.keys())):
+        rows.append({
+            "skill": name,
+            "loaded": name in loaded,
+            "activation": activation.get(name, 0),
+            "confusion_in": confusion_in.get(name, 0),
+            "confusion_out": confusion_out.get(name, 0),
+        })
+
+    return {
+        "since_days": days,
+        "skills": rows,
+        "trigger_misses": {
+            "count": miss_count,
+            "sample": misses,  # most recent N, newest first
+        },
+        "confusion_pairs": confusion_pairs[:30],
+    }
+
+
 class AnnotationRequest(BaseModel):
     uid: int
     correct: bool
     transcript: str | None = None
     intent: str | None = None
+    expected_skill: str | None = None
     params: dict[str, Any] | None = None
     note: str | None = None
 
@@ -889,6 +1222,7 @@ async def annotate_save(req: AnnotationRequest) -> dict[str, Any]:
     m.datalog.annotate(
         uid=req.uid, correct=req.correct,
         transcript=req.transcript, intent=req.intent,
+        expected_skill=req.expected_skill,
         params=req.params, note=req.note,
     )
     return {"ok": True, "uid": req.uid}

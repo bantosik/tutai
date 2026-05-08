@@ -101,6 +101,23 @@ def intent_fast(url: str, text: str) -> dict[str, Any]:
         return r.json()
 
 
+def skill_classify(url: str, text: str) -> dict[str, Any]:
+    """Classify the user's command into a loaded skill name (or 'none').
+
+    Returns `{"name": "<skill>" | "none", "reason"?: "..."}`. On 'none'
+    the caller should fall through to /intent_fast for legacy intent
+    handling. Errors degrade to 'none' with a `reason` field — never
+    raises (network/server problems shouldn't block voice dispatch).
+    """
+    try:
+        with _client(url) as c:
+            r = c.post("/skills/classify", json={"text": text})
+            r.raise_for_status()
+            return r.json()
+    except Exception as exc:
+        return {"name": "none", "reason": f"client error: {exc}"}
+
+
 def tts_to_bytes(url: str, text: str) -> bytes:
     """Return WAV bytes for the synthesized audio."""
     with _client(url) as c:

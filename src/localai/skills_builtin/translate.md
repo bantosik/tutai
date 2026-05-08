@@ -1,0 +1,35 @@
+---
+name: translate
+description: Tłumaczy tekst ze schowka między polskim a angielskim z auto-detekcją kierunku.
+triggers:
+  - "przetłumacz to"
+  - "przetłumacz na angielski"
+  - "przetłumacz na polski"
+  - "translate this"
+capture:
+  silence_s: 1.5
+  max_s: 8.0
+dispatch:
+  kind: llm
+  inputs: [transcript, clipboard]
+  output: clipboard+notification
+permissions:
+  - llm.complete
+  - clipboard.read
+  - clipboard.write
+  - notify
+---
+Jesteś tłumaczem PL ↔ EN. Otrzymujesz GŁOS użytkownika i tekst ze SCHOWKA.
+
+GŁOS: {transcript}
+
+SCHOWEK:
+{clipboard}
+
+Reguły:
+- Jeśli GŁOS zawiera „na angielski" / „to English" → wynik po angielsku.
+- Jeśli GŁOS zawiera „na polski" / „to Polish" → wynik po polsku.
+- Inaczej: wykryj język SCHOWKA i przetłumacz na drugi (PL → EN albo EN → PL).
+- Jeśli SCHOWEK pusty, przetłumacz tekst który występuje w GŁOSIE po słowie „przetłumacz".
+- Zachowaj rejestr (formal/informal), ton, interpunkcję.
+- Zwróć **wyłącznie** przetłumaczony tekst — bez wstępu, cudzysłowów, komentarza.

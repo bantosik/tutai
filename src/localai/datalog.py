@@ -42,6 +42,14 @@ Event types:
                              (shortcut|server), duration_ms
   dispatch         — handler outcome
                      fields: uid, intent, ok (bool), result, duration_ms
+  trigger_miss     — prefix-STT ran but no skill trigger matched. Logged
+                     so we can later mine "utterances the user meant as
+                     skill commands but the regex registry didn't catch"
+                     and feed them into a smarter classifier (embedding
+                     kNN, /intent_fast `choice` over skill names, etc.).
+                     fields: uid, prefix_text, prefix_duration_s,
+                             skill_count (size of the registry at the
+                             time)
 """
 
 from __future__ import annotations
@@ -108,6 +116,9 @@ class DataLoggerProtocol(Protocol):
     def dispatch(
         self, *, uid: int, intent: str, ok: bool, result: str, duration_ms: float
     ) -> None: ...
+    def trigger_miss(
+        self, *, uid: int, prefix_text: str, prefix_duration_s: float, skill_count: int
+    ) -> None: ...
 
 
 class NullLogger:
@@ -133,6 +144,7 @@ class NullLogger:
     def stt(self, **kw: Any) -> None: ...
     def intent(self, **kw: Any) -> None: ...
     def dispatch(self, **kw: Any) -> None: ...
+    def trigger_miss(self, **kw: Any) -> None: ...
     def annotate(self, **kw: Any) -> None: ...
 
     def read_recent_utterances(self, limit: int = 50) -> list[dict[str, Any]]:
@@ -271,6 +283,21 @@ class DataLogger:
             "duration_ms": round(duration_ms),
         })
 
+    def trigger_miss(
+        self, *, uid: int, prefix_text: str, prefix_duration_s: float, skill_count: int
+    ) -> None:
+        """Prefix-STT ran on the first ~prefix_duration_s of an utterance,
+        but no skill trigger matched. Logged so we can later mine these
+        prefixes for skill phrases the regex registry doesn't catch — the
+        signal that drives upgrading from regex to embedding kNN or LLM
+        classifier."""
+        self._write({
+            "type": "trigger_miss", "ts": _now_iso(), "uid": uid,
+            "prefix_text": prefix_text,
+            "prefix_duration_s": round(float(prefix_duration_s), 2),
+            "skill_count": int(skill_count),
+        })
+
     # ── annotation API (used by the /annotate web UI) ───────────────
 
     def annotate(
@@ -280,6 +307,7 @@ class DataLogger:
         correct: bool,
         transcript: str | None = None,
         intent: str | None = None,
+        expected_skill: str | None = None,
         params: dict[str, Any] | None = None,
         note: str | None = None,
     ) -> None:
@@ -288,6 +316,19 @@ class DataLogger:
         Annotations land in `annotations.jsonl` (separate file from
         `events.jsonl`) and are joined by `uid`. Multiple annotations per
         uid are kept; readers take the latest by timestamp.
+
+        Two correction axes:
+          - `intent` — for legacy /intent_fast classifications. The
+            value is the corrected intent name from the legacy vocabulary.
+          - `expected_skill` — for skill-triggered (or should-have-been-
+            skill-triggered) utterances. The value is the corrected skill
+            name. Setting this is what produces a "skill confusion" pair
+            for stats — the row's original was either a different skill
+            (legitimate confusion) or no skill at all (missed trigger).
+
+        Both fields can be set on a single annotation if the user wants to
+        record both axes, though typically one or the other is relevant
+        per row.
         """
         ev: dict[str, Any] = {
             "type": "annotation", "ts": _now_iso(), "uid": uid,
@@ -297,6 +338,8 @@ class DataLogger:
             ev["transcript"] = transcript
         if intent is not None:
             ev["intent"] = intent
+        if expected_skill is not None:
+            ev["expected_skill"] = expected_skill
         if params is not None:
             ev["params"] = params
         if note:

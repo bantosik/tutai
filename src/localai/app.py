@@ -22,6 +22,7 @@ from localai.wake_listener import (
     S_LISTENING,
     S_PAUSED,
     S_STOPPED,
+    TriggerMatch,
     WakeListener,
 )
 
@@ -171,6 +172,13 @@ class LocalAIApp(rumps.App):
             on_state_change=self._on_state_change,
             on_command_audio=self._on_command_audio,
             data_logger=self._datalog,
+            # Trigger detection — runs prefix-STT against the same backend
+            # that does the final pass and matches the result against the
+            # trigger registry in pipeline.py. None on either disables the
+            # mid-flight profile switch and behaves like the pre-refactor
+            # listener.
+            prefix_stt=self.pipeline.prefix_stt,
+            match_trigger=self.pipeline.match_trigger,
         )
         self._wake_listener.start()
 
@@ -276,19 +284,27 @@ class LocalAIApp(rumps.App):
 
     # ── callbacks ────────────────────────────────────────────────────────
 
-    def _on_command_audio(self, audio: np.ndarray, uid: int) -> None:
+    def _on_command_audio(
+        self, audio: np.ndarray, uid: int, match: TriggerMatch | None
+    ) -> None:
         """Runs on the WakeListener worker thread. `uid` is minted by the
         listener and shared with the data log, so menu rows and
-        events.jsonl entries use matching ids. Surfaces a per-utterance
-        menu row, runs the pipeline with a status callback that updates
-        *that* row, and removes the row when done."""
-        AppHelper.callAfter(self._add_utterance_item, uid, "Queued")
+        events.jsonl entries use matching ids. `match` carries the trigger-
+        registry hit detected during prefix-STT (None if no trigger).
+        Surfaces a per-utterance menu row, runs the pipeline with a status
+        callback that updates *that* row, and removes the row when done."""
+        initial_label = (
+            f"Queued ({match.payload.get('kind')})"
+            if match is not None and isinstance(match.payload, dict)
+            else "Queued"
+        )
+        AppHelper.callAfter(self._add_utterance_item, uid, initial_label)
 
         def on_status(status: str) -> None:
             AppHelper.callAfter(self._update_utterance_item, uid, status)
 
         try:
-            self.pipeline.process_command(audio, on_status, uid=uid)
+            self.pipeline.process_command(audio, on_status, uid=uid, match=match)
         finally:
             AppHelper.callAfter(self._remove_utterance_item, uid)
 

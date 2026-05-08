@@ -24,10 +24,19 @@ from pathlib import Path
 import numpy as np
 
 
-# Pre-LLM shortcut for the most common intent: opening an app. Matches a
-# leading opening verb (PL+EN) followed by the app name. Sub-millisecond
-# decision; saves the full intent_fast round-trip (~1.5–4s) for a class of
-# commands that don't need any reasoning.
+# ─── Micro-optimization regex shortcuts (sub-ms, hardcoded fast paths) ──
+#
+# Two reasons to bypass the gemma classifier:
+#   1. The intent is so common that the ~300ms classify cost is wasteful
+#      (open_app — >50% of voice commands).
+#   2. The skill needs lenient capture profile from the start, so we must
+#      decide before finalize (dictation — long-form transcribe to clipboard,
+#      mid-flight profile switch is the whole reason it works).
+#
+# Everything else (translate, rephrase, summarize_clipboard, fix_grammar,
+# explain_error, voice_note, future skills) goes through the gemma `choice`
+# classifier post-STT. Adding a new skill = one markdown file, no regex.
+
 _OPEN_APP_RE = re.compile(
     r"""^\s*
         (?:otwórz|otworz|uruchom|włącz|wlacz|otwiera|open|launch|start|run)
@@ -59,13 +68,34 @@ def _open_app_shortcut(text: str) -> dict | None:
         "params": {"app_name": app_name},
     }
 
+
+# Dictation shortcut — runs in prefix-STT phase (mid-flight) so we can
+# switch to lenient capture profile before silence detection truncates
+# the user's long-form speech.
+#
+# The regex tolerates common Whisper mishears on short (~1.5s) audio:
+#   - dykt*  → "dyktuj", "dyktuje", "dyktować", "dyktowanie"
+#   - dukt*  → "Duktuj" (real-world miss observed on user audio)
+#   - dikt*  → "Diktuj" (similar mishear class)
+# Plus EN: dictate, dictation, "start dictation". Tolerance comes at
+# essentially zero cost (regex is sub-microsecond) and a missed match
+# means the user waits 12-30s for the default-profile timeout — a much
+# worse failure mode than a rare false positive (which the LLM dispatch
+# downstream gracefully handles).
+_DICTATION_RE = re.compile(
+    r"^\s*(?:d[yiu]kt\w*|dictat\w*|start\s+dictation)\b[\s,:.\-]*",
+    re.IGNORECASE,
+)
+
 from localai import client
 from localai.client import get_server_url
 from localai.config import AppConfig, ModelConfig
 from localai.datalog import DataLoggerProtocol, NullLogger
 from localai.llm import LLMInference
+from localai.skills import SkillRegistry
 from localai.stt import SpeechToText
 from localai.timing import Phases, measure
+from localai.wake_listener import TriggerMatch
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +212,8 @@ class Pipeline:
     """
 
     def __init__(
-        self, config: AppConfig, data_logger: DataLoggerProtocol | None = None
+        self, config: AppConfig, data_logger: DataLoggerProtocol | None = None,
+        skills: SkillRegistry | None = None,
     ) -> None:
         self.config = config
         self.server_url = get_server_url()
@@ -196,6 +227,62 @@ class Pipeline:
         self._lock = threading.Lock()
         self._loading_complete = threading.Event()
         self._datalog = data_logger or NullLogger()
+        # Skill registry — owns the trigger table and the file watcher.
+        # Caller can inject a pre-built one for tests; the default loads
+        # from the package's skills_builtin/ + ~/.config/localai/skills/.
+        self._skills = skills if skills is not None else SkillRegistry()
+
+    # ─── Trigger detection hooks (consumed by WakeListener) ─────────────
+    #
+    # These are deliberately small adapters around the existing STT backend
+    # and the module-level trigger table. WakeListener stays naive — it
+    # just calls these and threads the resulting TriggerMatch through to
+    # process_command at finalize.
+
+    def prefix_stt(self, audio: np.ndarray) -> str:
+        """Transcribe a short prefix of an in-progress utterance. Same STT
+        path as the final-pass transcription, just on a smaller buffer."""
+        try:
+            return self.stt.transcribe(audio)
+        except Exception:
+            logger.exception("prefix_stt failed")
+            return ""
+
+    def match_trigger(self, prefix_text: str) -> TriggerMatch | None:
+        """Mid-flight micro-optimization for dictation. Sub-millisecond
+        regex check on the prefix-STT result; matches `dyktu*` / `dictat*` /
+        `start dictation`. On hit: switch capture to lenient profile
+        (silence 4s, max 180s) so long-form speech with mid-utterance
+        pauses doesn't get truncated by the default silence detector.
+
+        Every other skill goes through the gemma `choice` classifier in
+        `_classify_intent_with_path` after full STT — natural-language
+        match, no regex tuning per skill, scales with skill count.
+
+        Returns None for anything that's not dictation. The caller
+        (WakeListener) keeps the default profile and proceeds normally;
+        post-STT classification will handle the actual skill dispatch.
+        """
+        m = _DICTATION_RE.match(prefix_text)
+        if m is None:
+            return None
+        skill = self._skills.get("dictation")
+        if skill is None:
+            # Registry doesn't have dictation loaded — bail rather than
+            # synthesize a fake skill. Falls through to gemma post-STT,
+            # which will return "none" and legacy intent will handle.
+            return None
+        return TriggerMatch(
+            profile=skill.capture,
+            payload={
+                "skill_name": skill.name,
+                "dispatch": dict(skill.dispatch),
+                "permissions": list(skill.permissions),
+                "pattern": _DICTATION_RE,
+                "prefix_match": m.group(0),
+                "body": skill.body,
+            },
+        )
 
     def load_models(self, on_status: StatusCallback | None = None) -> None:
         """Prepare models. In server mode, this is just a health check —
@@ -243,12 +330,19 @@ class Pipeline:
         audio: np.ndarray,
         on_status: StatusCallback | None = None,
         uid: int = -1,
+        match: TriggerMatch | None = None,
     ) -> None:
-        """STT → intent → dispatch on a pre-captured float32 audio buffer.
+        """STT → (intent → dispatch | trigger short-circuit) on a pre-captured
+        float32 audio buffer.
 
         `uid` is the per-utterance id minted by WakeListener; it joins
         all data-log events for this command. Pass -1 (default) to skip
         data logging for ad-hoc calls.
+
+        `match` is the TriggerMatch detected by WakeListener during prefix-
+        STT (None if no trigger matched). When set, intent classification
+        is skipped entirely — the trigger payload directly determines the
+        action.
         """
         with self._lock:
             phases = Phases("dispatch")
@@ -285,6 +379,15 @@ class Pipeline:
                 return
 
             logger.info(f"User said: {text}")
+
+            # ─── Mid-flight match short-circuit ─────────────────────────
+            # Wake listener detected a fast-path trigger during capture
+            # (today: dictation). We already know the action — skip every
+            # classifier and dispatch directly.
+            if match is not None:
+                self._dispatch_trigger(text, match, uid, on_status, phases)
+                return
+
             if on_status:
                 on_status("Classifying...")
 
@@ -308,6 +411,17 @@ class Pipeline:
                 uid=uid, text=text, intent=intent_name, english=english,
                 params=params, path=intent_path, duration_ms=intent_ms,
             )
+
+            # ─── Skill match from gemma classifier ──────────────────────
+            # `_classify_intent_with_path` returned intent='skill' with a
+            # populated `skill_match` payload — route through the same
+            # dispatch path as mid-flight matches. Skips the rest of the
+            # legacy HANDLERS dispatch.
+            if intent_name == "skill" and "skill_match" in intent_data:
+                self._dispatch_trigger(
+                    text, intent_data["skill_match"], uid, on_status, phases,
+                )
+                return
 
             if on_status:
                 on_status(f"Dispatching: {intent_name}...")
@@ -353,20 +467,302 @@ class Pipeline:
             if on_status:
                 on_status(f"Done: {intent_name}")
 
+    def _dispatch_trigger(
+        self,
+        text: str,
+        match: TriggerMatch,
+        uid: int,
+        on_status: StatusCallback | None,
+        phases: Phases,
+    ) -> None:
+        """Short-circuit dispatch path for skill-trigger-matched utterances.
+
+        The trigger was detected on the prefix during capture, so we know
+        the action without consulting any LLM. We strip the trigger prefix
+        from the full transcript and dispatch the remainder according to
+        the skill's `dispatch.kind` declared in its frontmatter.
+
+        Permissions are checked but currently only logged as warnings —
+        once the skill ecosystem grows and a marketplace is in scope, this
+        becomes a hard refuse on missing permissions.
+        """
+        from localai.cli_dispatch import HANDLERS, _notify
+        from localai.skills import required_permissions
+
+        payload = match.payload or {}
+        skill_name = payload.get("skill_name", "?")
+        dispatch_spec = payload.get("dispatch", {}) or {}
+        kind = dispatch_spec.get("kind", "unknown")
+        permissions = set(payload.get("permissions", []))
+        intent_label = f"skill:{skill_name}"
+
+        # Permission check — warn (don't refuse) for now. Logged so audit
+        # trail in events.jsonl shows when a skill ran without declaring
+        # what it needed.
+        missing = required_permissions(dispatch_spec) - permissions
+        if missing:
+            logger.warning(
+                "skill %s dispatch=%s missing permissions: %s",
+                skill_name, kind, sorted(missing),
+            )
+
+        pattern: re.Pattern[str] | None = payload.get("pattern")
+        body = pattern.sub("", text, count=1).strip() if pattern else text.strip()
+
+        # Empty-body short-circuit applies only to the input-driven kinds.
+        # An LLM skill might be triggered with no body if the user said just
+        # the trigger phrase ("rephrase to" with empty clipboard) — those
+        # we still let through so the LLM can complain politely.
+        if not body and kind in ("note", "dictation"):
+            phases.finish()
+            self._datalog.dispatch(
+                uid=uid, intent=intent_label, ok=False,
+                result="empty body after trigger prefix", duration_ms=0.0,
+            )
+            if on_status:
+                on_status("Empty body")
+            _notify("LocalAI", "Nic do zapisania (sam trigger).")
+            return
+
+        dispatch_t0 = time.monotonic()
+        try:
+            with phases.step("dispatch", intent=intent_label):
+                if kind == "note":
+                    title = f"Voice note {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+                    result = HANDLERS["note"]({"title": title, "body": body})
+                    _notify(f"LocalAI: {skill_name}", body[:80])
+                elif kind == "dictation":
+                    import subprocess
+                    subprocess.run(["pbcopy"], input=body, text=True, check=False)
+                    result = f"copied {len(body)} chars to clipboard"
+                    _notify(f"LocalAI: {skill_name}", body[:80])
+                elif kind == "llm":
+                    result = self._handle_llm_skill(
+                        skill_name=skill_name,
+                        dispatch_spec=dispatch_spec,
+                        prompt_template=payload.get("body", "") or "",
+                        transcript_body=body,
+                    )
+                    # _handle_llm_skill already routes the response to its
+                    # configured output sink (clipboard / notification /
+                    # both) and returns a one-line status describing what
+                    # happened, suitable for the dispatch log.
+                else:
+                    raise RuntimeError(
+                        f"skill {skill_name!r} declared unknown dispatch kind: {kind!r}"
+                    )
+        except Exception as exc:
+            logger.exception("Trigger dispatch failed")
+            _notify("LocalAI: action failed", str(exc))
+            phases.finish()
+            self._datalog.dispatch(
+                uid=uid, intent=intent_label, ok=False, result=str(exc),
+                duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+            )
+            if on_status:
+                on_status("Error: dispatch")
+            return
+
+        self._datalog.dispatch(
+            uid=uid, intent=intent_label, ok=True, result=str(result),
+            duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+        )
+        phases.finish()
+        if on_status:
+            on_status(f"Done: {skill_name}")
+
+    def _handle_llm_skill(
+        self,
+        *,
+        skill_name: str,
+        dispatch_spec: dict,
+        prompt_template: str,
+        transcript_body: str,
+    ) -> str:
+        """Execute an LLM-driven skill: collect declared inputs, render
+        the prompt template, call the LLM, route the response to the
+        configured output sink. Returns a one-line status describing
+        what happened (for the dispatch log).
+
+        Inputs available via `inputs:` in skill frontmatter:
+          - `transcript`  — the user's words after the trigger prefix
+          - `clipboard`   — current pbpaste content
+          - `frontmost`   — name of frontmost macOS app (osascript)
+        Output sinks via `output:`:
+          - `clipboard`              — pbcopy the response, brief notify
+          - `notification`           — full response in notification (≤200 chars)
+          - `clipboard+notification` — both
+          - (extensible: speak, append-to-vault — TODO)
+        """
+        from localai.cli_dispatch import _notify
+        import subprocess
+
+        inputs_spec = list(dispatch_spec.get("inputs", []) or [])
+        output_spec = str(dispatch_spec.get("output", "notification") or "notification")
+
+        # Collect inputs declared by the skill. Only the requested ones
+        # are populated — saves a pbpaste / osascript call when the skill
+        # doesn't need that context.
+        context: dict[str, str] = {"transcript": transcript_body}
+        if "clipboard" in inputs_spec:
+            try:
+                cp = subprocess.run(
+                    ["pbpaste"], capture_output=True, text=True,
+                    timeout=2.0, check=False,
+                )
+                context["clipboard"] = cp.stdout or ""
+            except Exception:
+                logger.exception("pbpaste failed for skill %s", skill_name)
+                context["clipboard"] = ""
+        if "frontmost" in inputs_spec:
+            try:
+                fm = subprocess.run(
+                    ["osascript", "-e",
+                     'tell application "System Events" to get name of first '
+                     'application process whose frontmost is true'],
+                    capture_output=True, text=True, timeout=2.0, check=False,
+                )
+                context["frontmost"] = (fm.stdout or "").strip()
+            except Exception:
+                logger.exception("frontmost lookup failed for skill %s", skill_name)
+                context["frontmost"] = ""
+
+        # Render template — every {key} placeholder gets substituted with
+        # the corresponding context value. Missing keys leave the
+        # placeholder untouched so the LLM sees what wasn't provided.
+        prompt = prompt_template
+        for key, value in context.items():
+            prompt = prompt.replace("{" + key + "}", value)
+
+        if not self.server_url:
+            raise RuntimeError(
+                "LLM dispatch requires server mode (LOCALAI_SERVER must be set)"
+            )
+
+        # Call LLM — uses the server's configured llm_remote_model. Per-
+        # skill backend selection (gemma vs claude vs qwen-32b) is a
+        # follow-up; first iteration uses one model for all.
+        response = client.llm(
+            self.server_url,
+            prompt=prompt,
+            system=None,
+            max_tokens=1000,
+            temperature=0.0,
+        ).strip()
+
+        # Route to output sink. notification message conveys the response
+        # itself for `notification` sinks; for `clipboard` sinks the
+        # notification is just a confirmation + preview.
+        if "clipboard" in output_spec:
+            try:
+                subprocess.run(
+                    ["pbcopy"], input=response, text=True,
+                    timeout=2.0, check=False,
+                )
+            except Exception:
+                logger.exception("pbcopy failed for skill %s", skill_name)
+        if "notification" in output_spec or output_spec == "notification":
+            preview = response[:200]
+            _notify(f"LocalAI: {skill_name}", preview)
+        elif output_spec == "clipboard":
+            # Clipboard-only: still flash a brief notification with a tiny
+            # preview so the user knows it's done.
+            _notify(f"LocalAI: {skill_name}", response[:80])
+
+        # Return a one-line summary for the dispatch log. Don't dump the
+        # full LLM response — events.jsonl doesn't need to mirror what
+        # already lives in clipboard / notifications.
+        return f"output={output_spec} chars={len(response)}"
+
     def _classify_intent_with_path(self, text: str) -> tuple[dict, str]:
-        """Like `_classify_intent` but also returns the routing path used —
-        "shortcut" when the regex caught it, "server" when we hit
-        /intent_fast, "local" when we ran the in-process LLM. Used by the
-        data logger to track classification quality per path."""
+        """Three-layer post-STT classification:
+
+          1. `_open_app_shortcut` — regex micro-opt for the most common
+             intent (`Otwórz X`). Sub-millisecond, deterministic, no LLM.
+          2. gemma `choice` over loaded skill names + 'none' (~300ms warm).
+             If a skill is picked, the caller dispatches via
+             `_dispatch_trigger` (skill-aware path). On 'none', falls
+             through to the legacy intent classifier.
+          3. `/intent_fast` (gemma classify + structured outputs for
+             params) → /intent (32B fallback) → HANDLERS dispatch. The
+             pre-skills classifier vocabulary (note, calendar, reminder,
+             ...) for everything that isn't a registered skill.
+
+        Returns (intent_dict, path_label). When the intent_dict has
+        `intent: 'skill'` with a populated `skill: {...}` payload, the
+        caller routes through `_dispatch_trigger` instead of HANDLERS.
+        """
+        # Layer 1: regex shortcut for open_app
         shortcut = _open_app_shortcut(text)
         if shortcut is not None:
             logger.info("intent shortcut: open_app app_name=%r", shortcut["params"]["app_name"])
             return shortcut, "shortcut"
 
+        # Layer 2: gemma classify over skill registry. Cheap to skip
+        # entirely if there's no server (in-process mode never had a
+        # gemma fast path), so this lights up only in the typical
+        # menu-bar+server setup.
+        if self.server_url:
+            try:
+                with measure("skills.classify_client"):
+                    classified = client.skill_classify(self.server_url, text)
+            except Exception:
+                logger.exception("skill_classify failed; falling through")
+                classified = {"name": "none"}
+            name = classified.get("name", "none")
+            if name and name != "none":
+                skill = self._skills.get(name)
+                if skill is not None:
+                    logger.info("skill classified: %s", name)
+                    return self._build_skill_intent(skill, text), "skill"
+                logger.warning(
+                    "gemma picked skill %r but registry doesn't have it; "
+                    "falling through to /intent_fast", name,
+                )
+
+        # Layer 3: legacy /intent_fast → /intent
         if self.server_url:
             return client.intent_fast(self.server_url, text), "server"
 
         return self._classify_intent_local(text), "local"
+
+    def _build_skill_intent(self, skill, text: str) -> dict:
+        """Wrap a gemma-classified skill into the same shape as legacy
+        intent dicts so process_command can route uniformly. The returned
+        dict carries `intent: 'skill'` and a nested `skill_match` —
+        process_command checks this and dispatches via
+        `_dispatch_trigger` (the same path used by mid-flight matches)
+        instead of HANDLERS.
+
+        Body extraction: try each of the skill's regex-compiled triggers
+        for prefix stripping (best-effort). If none match (gemma matched
+        semantically, not via a known phrase), pass the full transcript
+        — the skill's prompt is responsible for handling that.
+        """
+        pattern = None
+        prefix_match = ""
+        for compiled in skill.compiled_triggers:
+            m = compiled.match(text)
+            if m is not None:
+                pattern = compiled
+                prefix_match = m.group(0)
+                break
+        return {
+            "intent": "skill",
+            "english": text,
+            "params": {},
+            "skill_match": TriggerMatch(
+                profile=skill.capture,
+                payload={
+                    "skill_name": skill.name,
+                    "dispatch": dict(skill.dispatch),
+                    "permissions": list(skill.permissions),
+                    "pattern": pattern,
+                    "prefix_match": prefix_match,
+                    "body": skill.body,
+                },
+            ),
+        }
 
     def _classify_intent(self, text: str) -> dict:
         """Backwards-compat wrapper used by external callers. Drops the path."""

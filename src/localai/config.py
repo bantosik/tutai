@@ -65,8 +65,14 @@ class WakeConfig:
     # truncate the utterance. 1.2s tolerates natural pauses without making
     # short commands feel laggy.
     silence_duration: float = 1.2
-    # Hard cap on a single command capture, regardless of VAD.
-    max_command_duration: float = 12.0
+    # Hard cap on a single command capture, regardless of VAD. Acts as a
+    # safety net when the dictation mid-flight regex misses (e.g. Whisper
+    # mishears "Dyktuj" on a 1.5s prefix as "Duktuj") — without it the
+    # user gets a 12s truncated capture for what should have been a long
+    # dictation. 30s is generous enough that those misses still produce
+    # usable output, but tight enough that an accidental wake-fire on
+    # ambient speech doesn't run for minutes.
+    max_command_duration: float = 30.0
 
 
 @dataclass

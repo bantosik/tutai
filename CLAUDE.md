@@ -19,6 +19,10 @@ Two long-running processes per user session:
 A third process is `omlx serve` on `:5555` (the inference server). Started
 manually or via Homebrew services — not managed by this repo.
 
+For the voice-command pipeline (wake → capture → classify → dispatch),
+the skill system, and latency budgets per command type, see
+[`docs/pipeline.md`](docs/pipeline.md).
+
 ## Install / uninstall
 
 ```bash

@@ -20,13 +20,42 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import sounddevice as sd
 
 from localai.config import AudioConfig
 from localai.datalog import DataLoggerProtocol, NullLogger
+
+
+@dataclass(frozen=True)
+class CaptureProfile:
+    """How long to keep recording after voice ends, and the hard cap.
+
+    `silence_s` — seconds of continuous silence (post-voice) that finalize
+    the capture. Tight (~0.7) for short commands, lenient (~3-4) for
+    dictation/notes where mid-utterance pauses are normal.
+    `max_s` — hard cap regardless of VAD. Tight (~8) for commands, very
+    long (~180) for dictation.
+    """
+    silence_s: float
+    max_s: float
+
+
+@dataclass(frozen=True)
+class TriggerMatch:
+    """Result of trigger detection on the prefix of an utterance.
+
+    `profile` is applied immediately to the in-progress capture (mid-flight
+    profile switch). `payload` is opaque to WakeListener — it threads it
+    through to the dispatch callback so the consumer (Pipeline) knows what
+    to do post-finalize.
+    """
+    profile: CaptureProfile
+    payload: Any = None
 
 logger = logging.getLogger(__name__)
 
@@ -153,19 +182,40 @@ class WakeListener:
         wake_word: str,
         wake_threshold: float,
         on_state_change: Callable[[str, int], None],
-        on_command_audio: Callable[[np.ndarray, int], None],
+        on_command_audio: Callable[[np.ndarray, int, "TriggerMatch | None"], None],
         command_silence_s: float = 0.7,
         max_command_s: float = 8.0,
         data_logger: DataLoggerProtocol | None = None,
+        prefix_stt: Callable[[np.ndarray], str] | None = None,
+        match_trigger: Callable[[str], "TriggerMatch | None"] | None = None,
+        prefix_trigger_s: float = 1.5,
     ) -> None:
         self._audio_config = audio_config
         self._wake_word = wake_word
         self._wake_threshold = wake_threshold
         self._on_state_change = on_state_change
         self._on_command_audio = on_command_audio
-        self._command_silence_s = command_silence_s
-        self._max_command_s = max_command_s
+        # Default capture profile (used until/unless trigger detection swaps
+        # it mid-flight). Lenient default leaves a window for prefix-STT to
+        # finish before the silence detector finalizes the utterance.
+        self._default_profile = CaptureProfile(
+            silence_s=command_silence_s, max_s=max_command_s
+        )
+        self._current_profile = self._default_profile
         self._datalog = data_logger or NullLogger()
+
+        # Trigger detection — runs once per ARMED session, after ~prefix_trigger_s
+        # of audio has accumulated. Both callbacks are optional; if either is
+        # None the listener never tries trigger matching and behaves like
+        # before this refactor.
+        self._prefix_stt = prefix_stt
+        self._match_trigger = match_trigger
+        self._prefix_trigger_s = prefix_trigger_s
+        self._prefix_trigger_samples = int(prefix_trigger_s * SAMPLE_RATE)
+        # State for the in-progress trigger check
+        self._command_samples = 0
+        self._prefix_fired = False
+        self._matched: TriggerMatch | None = None
         # Each utterance gets a uid via datalog.next_uid() — that path
         # persists the counter to disk, so a menu-app restart picks up
         # where it left off and doesn't overwrite previous cmd_<uid>.wav
@@ -360,6 +410,13 @@ class WakeListener:
             self._vad_sum = 0.0
             self._rms_max = 0.0
             self._rms_above = 0
+            # Reset trigger-detection state — each ARMED session gets a fresh
+            # check, falling back to the default profile until/unless a
+            # trigger is detected on the prefix.
+            self._current_profile = self._default_profile
+            self._matched = None
+            self._prefix_fired = False
+            self._command_samples = len(leading_chunk)
             # Clear the wake-word model's prediction + mel-spectrogram state.
             # Without this, returning to LISTENING re-fires the wake word
             # immediately because the recent utterance audio is still in the
@@ -407,6 +464,28 @@ class WakeListener:
             return
 
         self._command_chunks.append(chunk)
+        self._command_samples += len(chunk)
+
+        # Trigger detection — fires once per ARMED session, after enough
+        # audio has accumulated. Runs prefix-STT on a worker thread so the
+        # audio callback isn't blocked. If the prefix matches a registered
+        # trigger, the resulting CaptureProfile replaces the default mid-
+        # flight (lenient silence/max for dictation, etc.) and the matched
+        # payload threads through to dispatch.
+        if (
+            not self._prefix_fired
+            and self._prefix_stt is not None
+            and self._match_trigger is not None
+            and self._heard_voice
+            and self._command_samples >= self._prefix_trigger_samples
+        ):
+            self._prefix_fired = True
+            audio_so_far = np.concatenate(self._command_chunks).copy()
+            threading.Thread(
+                target=self._run_trigger_detection,
+                args=(audio_so_far,),
+                daemon=True,
+            ).start()
 
         # Cover the full 80ms chunk by running Silero VAD on two consecutive
         # 512-sample windows (state advances between them). Previously we only
@@ -442,13 +521,13 @@ class WakeListener:
         elif self._heard_voice:
             if self._silence_started_at is None:
                 self._silence_started_at = now
-            elif now - self._silence_started_at >= self._command_silence_s:
+            elif now - self._silence_started_at >= self._current_profile.silence_s:
                 self._finalize_command(reason="silence")
                 return
 
         if (
             self._armed_started_at is not None
-            and now - self._armed_started_at >= self._max_command_s
+            and now - self._armed_started_at >= self._current_profile.max_s
         ):
             self._finalize_command(reason="timeout")
 
@@ -464,6 +543,11 @@ class WakeListener:
             self._wake_cooldown_until = time.monotonic() + _WAKE_COOLDOWN_S
             uid = self._current_uid
             wake_score = self._current_wake_score
+            # Snapshot match BEFORE state cleanup — _run_trigger_detection
+            # may still be in flight and could try to set _matched after we
+            # return to LISTENING. The state-check inside that worker drops
+            # such late writes, but we still need a stable copy here.
+            matched = self._matched
             # Return to LISTENING immediately so a fresh wake word can fire
             # (after the cooldown) while this utterance is still in STT.
             self._set_state(S_LISTENING)
@@ -474,6 +558,7 @@ class WakeListener:
         _log(
             f"finalize reason={reason} samples={len(audio)} ({secs:.2f}s) "
             f"heard_voice={self._heard_voice} "
+            f"matched={matched.payload if matched else None} "
             f"vad[max={self._vad_max:.2f} mean={vad_mean:.2f} "
             f"above={self._vad_above}/{ticks} thr={_COMMAND_VAD_THRESHOLD:.2f}] "
             f"rms[max={self._rms_max:.3f} above={self._rms_above}/{ticks} "
@@ -491,12 +576,79 @@ class WakeListener:
         )
         self._play_beep(_BEEP_DONE)
         threading.Thread(
-            target=self._dispatch_audio, args=(audio, uid), daemon=True
+            target=self._dispatch_audio, args=(audio, uid, matched), daemon=True
         ).start()
 
-    def _dispatch_audio(self, audio: np.ndarray, uid: int) -> None:
+    def _run_trigger_detection(self, prefix_audio: np.ndarray) -> None:
+        """Run prefix-STT on the first chunk of the captured audio, match
+        against the trigger registry, and apply the matched profile mid-
+        capture. Runs on a worker thread — must not block the audio callback.
+
+        If the capture has already finalized by the time we get a result,
+        the state-check below silently drops the match (the callback
+        signature still receives `matched=None` because _finalize already
+        snapshotted)."""
         try:
-            self._on_command_audio(audio, uid)
+            text = self._prefix_stt(prefix_audio) if self._prefix_stt else ""
+        except Exception:
+            logger.exception("prefix-STT failed")
+            return
+        if not text.strip():
+            return
+        try:
+            match = self._match_trigger(text) if self._match_trigger else None
+        except Exception:
+            logger.exception("trigger match failed")
+            return
+        if match is None:
+            _log(f"prefix={text!r} no trigger matched")
+            # Persist the miss to the data log so we can later mine
+            # prefixes the regex registry doesn't catch — the dataset
+            # that drives upgrading to embedding/LLM classifier.
+            try:
+                with self._lock:
+                    miss_uid = self._current_uid
+                self._datalog.trigger_miss(
+                    uid=miss_uid,
+                    prefix_text=text,
+                    prefix_duration_s=len(prefix_audio) / SAMPLE_RATE,
+                    skill_count=self._registry_size_hint(),
+                )
+            except Exception:
+                logger.exception("trigger_miss log write failed")
+            return
+        with self._lock:
+            if self._state != S_ARMED:
+                # Capture finalized before we got a result — too late to apply.
+                return
+            self._current_profile = match.profile
+            self._matched = match
+        _log(
+            f"prefix={text!r} trigger matched: payload={match.payload} "
+            f"profile=silence={match.profile.silence_s:.1f}s max={match.profile.max_s:.0f}s"
+        )
+
+    def _registry_size_hint(self) -> int:
+        """Best-effort hint of how many skills were in the registry when
+        the miss happened. Optional — purely informational, used to
+        contextualize old miss events as the registry grows. Returns 0 if
+        the consumer didn't expose a way to ask."""
+        getter = getattr(self._match_trigger, "__self__", None)
+        if getter is None:
+            return 0
+        skills = getattr(getter, "_skills", None)
+        if skills is None:
+            return 0
+        try:
+            return len(skills.names())
+        except Exception:
+            return 0
+
+    def _dispatch_audio(
+        self, audio: np.ndarray, uid: int, matched: TriggerMatch | None
+    ) -> None:
+        try:
+            self._on_command_audio(audio, uid, matched)
         except Exception:
             logger.exception("Command dispatch failed")
         finally:
