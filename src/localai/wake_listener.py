@@ -188,7 +188,7 @@ class WakeListener:
         data_logger: DataLoggerProtocol | None = None,
         prefix_stt: Callable[[np.ndarray], str] | None = None,
         match_trigger: Callable[[str], "TriggerMatch | None"] | None = None,
-        prefix_trigger_s: float = 1.5,
+        prefix_trigger_s: float = 2.0,
     ) -> None:
         self._audio_config = audio_config
         self._wake_word = wake_word

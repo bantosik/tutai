@@ -360,11 +360,48 @@ class LLMRequest(BaseModel):
     system: str | None = None
     max_tokens: int = 512
     temperature: float = 0.7
+    # Per-request model override. When set, the endpoint bypasses the cached
+    # LLMInference (which is pinned to the server's `llm_remote_model`) and
+    # POSTs directly to the OpenAI-compatible backend with this model id —
+    # so a `kind: llm` skill marked `backend: gemma` runs on the small
+    # model while default skills stay on the 32B. Empty/None = default.
+    model: str | None = None
 
 
 @app.post("/llm")
 async def llm(req: LLMRequest) -> dict[str, Any]:
     m = _models_or_500()
+
+    if req.model:
+        # Model override path — direct HTTP, no inference-thread hop. Same
+        # backend resolution as /intent_fast so the skill picks up whatever
+        # llama-server / oMLX is already serving.
+        try:
+            ep = resolve_llm_backend(m.config.models)
+        except Exception as exc:
+            raise HTTPException(503, f"backend resolution failed: {exc}") from exc
+        messages: list[dict[str, str]] = []
+        if req.system:
+            messages.append({"role": "system", "content": req.system})
+        messages.append({"role": "user", "content": req.prompt})
+        headers = {"Content-Type": "application/json"}
+        if ep.api_key:
+            headers["Authorization"] = f"Bearer {ep.api_key}"
+        body = {
+            "model": req.model,
+            "messages": messages,
+            "max_tokens": req.max_tokens,
+            "temperature": req.temperature,
+        }
+        with measure("llm.generate", backend="remote", model=req.model) as mt:
+            async with httpx.AsyncClient(timeout=120.0, headers=headers) as c:
+                r = await c.post(f"{ep.url.rstrip('/')}/v1/chat/completions", json=body)
+                r.raise_for_status()
+                data = r.json()
+            usage = data.get("usage") or {}
+            mt["in_tok"] = usage.get("prompt_tokens", "?")
+            mt["out_tok"] = usage.get("completion_tokens", "?")
+        return {"text": data["choices"][0]["message"]["content"]}
 
     def _do() -> str:
         with m._llm_lock:

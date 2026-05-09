@@ -114,6 +114,13 @@ class Skill:
     permissions: list[str]
     body: str
     source_path: Path
+    # Optional per-skill LLM backend label (e.g. "gemma", "default"). Only
+    # meaningful for `kind: llm` skills; ignored for note/dictation. Pipeline
+    # resolves the label to a concrete model identifier passed to /llm via
+    # its `model` field — letting short transformations (translate/rephrase/
+    # summarize) run on a small model while reasoning-heavy skills stay on
+    # the default 32B.
+    backend: str | None = None
     # Compiled prefix-matching regexes, one per trigger phrase. Built at
     # parse time so registry.match() doesn't recompile on every utterance.
     compiled_triggers: list[re.Pattern[str]] = field(default_factory=list)
@@ -207,6 +214,11 @@ def parse_skill_file(path: Path) -> Skill:
     if not isinstance(permissions, list):
         raise ValueError(f"{path}: 'permissions' must be a list")
 
+    backend_raw = fm.get("backend")
+    if backend_raw is not None and not isinstance(backend_raw, str):
+        raise ValueError(f"{path}: 'backend' must be a string when set")
+    backend = backend_raw.strip() if isinstance(backend_raw, str) and backend_raw.strip() else None
+
     # Default capture profile is lenient — most skills are user-facing
     # and benefit from tolerance for pauses. Skills that want tight
     # behavior (e.g. open_app once it migrates) override explicitly.
@@ -221,6 +233,7 @@ def parse_skill_file(path: Path) -> Skill:
         permissions=[str(p) for p in permissions],
         body=body,
         source_path=path,
+        backend=backend,
     )
     # Compile triggers eagerly so a malformed trigger surfaces at load
     # time, not on the first utterance.

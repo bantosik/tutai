@@ -1,6 +1,7 @@
 ---
 name: rephrase
 description: Przepisuje tekst ze schowka — opcjonalnie z modyfikatorem stylu („krócej", „bardziej formalnie", „prościej").
+backend: gemma
 triggers:
   - "przepisz to"
   - "przeformułuj"

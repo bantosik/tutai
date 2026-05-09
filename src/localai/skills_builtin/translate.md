@@ -1,6 +1,7 @@
 ---
 name: translate
 description: Tłumaczy tekst ze schowka między polskim a angielskim z auto-detekcją kierunku.
+backend: gemma
 triggers:
   - "przetłumacz to"
   - "przetłumacz na angielski"

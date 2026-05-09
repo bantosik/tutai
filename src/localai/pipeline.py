@@ -73,17 +73,24 @@ def _open_app_shortcut(text: str) -> dict | None:
 # switch to lenient capture profile before silence detection truncates
 # the user's long-form speech.
 #
-# The regex tolerates common Whisper mishears on short (~1.5s) audio:
+# The regex tolerates common Whisper mishears on short (~2s) audio:
 #   - dykt*  → "dyktuj", "dyktuje", "dyktować", "dyktowanie"
 #   - dukt*  → "Duktuj" (real-world miss observed on user audio)
-#   - dikt*  → "Diktuj" (similar mishear class)
-# Plus EN: dictate, dictation, "start dictation". Tolerance comes at
-# essentially zero cost (regex is sub-microsecond) and a missed match
-# means the user waits 12-30s for the default-profile timeout — a much
-# worse failure mode than a rare false positive (which the LLM dispatch
-# downstream gracefully handles).
+#   - dikt*  → "Diktuj" / "Diktor" (similar mishear class)
+#   - dekt*  → "dektuj" (further mishear class — vowel slot widened to [yiue])
+# Plus a single short (≤5 char) leading hallucinated word — Whisper's LM-bias
+# inserts plausible Polish words like "Pies"/"Tak"/"To" before the actual
+# trigger when the prefix audio starts with quiet preroll. The 5-char cap
+# keeps real command verbs like "Otwórz" out so "Otwórz dyktafon" doesn't
+# false-trigger as dictation. Plus EN: dictate, dictation, "start dictation".
+# Tolerance is essentially free (sub-microsecond regex) and a missed match
+# means the user waits 30s for the default-profile timeout — a much worse
+# failure mode than a rare false positive (which the LLM dispatch downstream
+# gracefully handles).
 _DICTATION_RE = re.compile(
-    r"^\s*(?:d[yiu]kt\w*|dictat\w*|start\s+dictation)\b[\s,:.\-]*",
+    r"^\s*(?:\w{1,5}\s+)?"
+    r"(?:d[yiue]kt\w*|dictat\w*|start\s+dictation)"
+    r"\b[\s,:.\-]*",
     re.IGNORECASE,
 )
 
@@ -281,24 +288,45 @@ class Pipeline:
                 "pattern": _DICTATION_RE,
                 "prefix_match": m.group(0),
                 "body": skill.body,
+                "backend": skill.backend,
             },
         )
 
     def load_models(self, on_status: StatusCallback | None = None) -> None:
-        """Prepare models. In server mode, this is just a health check —
-        the server eager-loads STT and lazy-loads LLM on first request,
-        so we don't block the menu bar on big model files. In-process mode
-        loads everything up-front."""
+        """Prepare models. In server mode, poll /health with exponential
+        backoff (1s → 10s cap) until it responds — keeps the menu app
+        alive when it boots before the server, when both restart together,
+        or when the server briefly goes down mid-session. The wake listener
+        is gated on this completing, so it only starts once the server is
+        actually reachable.
+
+        In-process mode loads everything up-front (no retry — local model
+        load failures are deterministic, retrying won't help)."""
         if self.server_url:
             if on_status:
                 on_status(f"Connecting to {self.server_url}...")
-            try:
-                client.health(self.server_url)
-            except Exception as exc:
-                logger.exception("Server health check failed")
-                if on_status:
-                    on_status(f"Error: server unreachable ({exc})")
-                return
+            backoff = 1.0
+            attempt = 0
+            while True:
+                attempt += 1
+                try:
+                    client.health(self.server_url)
+                    break
+                except Exception as exc:
+                    if attempt == 1:
+                        # First failure: log loud once. Subsequent failures
+                        # stay quiet so a long server outage doesn't flood
+                        # /tmp/localai-app.log.
+                        logger.warning(
+                            "Server %s not reachable (%s); retrying with backoff",
+                            self.server_url, exc,
+                        )
+                    if on_status:
+                        on_status(f"Waiting for server… (retry {attempt})")
+                    time.sleep(backoff)
+                    backoff = min(backoff * 2, 10.0)
+            if attempt > 1:
+                logger.info("Server reachable after %d attempts", attempt)
             self._loading_complete.set()
             if on_status:
                 on_status("Ready (server)")
@@ -540,6 +568,7 @@ class Pipeline:
                     result = self._handle_llm_skill(
                         skill_name=skill_name,
                         dispatch_spec=dispatch_spec,
+                        backend=payload.get("backend"),
                         prompt_template=payload.get("body", "") or "",
                         transcript_body=body,
                     )
@@ -576,6 +605,7 @@ class Pipeline:
         *,
         skill_name: str,
         dispatch_spec: dict,
+        backend: str | None,
         prompt_template: str,
         transcript_body: str,
     ) -> str:
@@ -639,15 +669,19 @@ class Pipeline:
                 "LLM dispatch requires server mode (LOCALAI_SERVER must be set)"
             )
 
-        # Call LLM — uses the server's configured llm_remote_model. Per-
-        # skill backend selection (gemma vs claude vs qwen-32b) is a
-        # follow-up; first iteration uses one model for all.
+        # Call LLM. `backend` (from skill frontmatter) → concrete model id
+        # via `_resolve_skill_backend`. None means: server uses its default
+        # (the 32B). `backend: gemma` re-uses the small model configured for
+        # /intent_fast — same llama-server / oMLX instance, no extra setup,
+        # ~3-5× faster on short transformations (translate/rephrase/summarize).
+        model_override = self._resolve_skill_backend(backend)
         response = client.llm(
             self.server_url,
             prompt=prompt,
             system=None,
             max_tokens=1000,
             temperature=0.0,
+            model=model_override,
         ).strip()
 
         # Route to output sink. notification message conveys the response
@@ -673,6 +707,17 @@ class Pipeline:
         # full LLM response — events.jsonl doesn't need to mirror what
         # already lives in clipboard / notifications.
         return f"output={output_spec} chars={len(response)}"
+
+    def _resolve_skill_backend(self, backend: str | None) -> str | None:
+        """Map a skill's `backend:` label to the concrete model id sent to /llm.
+        Returns None when the skill should use the server's default (no override).
+        Two known labels; everything else passes through as a literal model id
+        for skill authors who want to pin a specific build."""
+        if not backend or backend == "default":
+            return None
+        if backend == "gemma":
+            return self.config.models.llm_intent_fast_model or None
+        return backend
 
     def _classify_intent_with_path(self, text: str) -> tuple[dict, str]:
         """Three-layer post-STT classification:
@@ -760,6 +805,7 @@ class Pipeline:
                     "pattern": pattern,
                     "prefix_match": prefix_match,
                     "body": skill.body,
+                    "backend": skill.backend,
                 },
             ),
         }

@@ -1,6 +1,7 @@
 ---
 name: summarize_clipboard
 description: Streszcza zawartość schowka w 3-5 zdaniach po polsku.
+backend: gemma
 triggers:
   - "podsumuj to"
   - "streszczenie"

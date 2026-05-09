@@ -12,7 +12,7 @@ Auth + URL: pulled from `~/.omlx/settings.json` via
 Usage:
     uv run python scripts/bench_intent_fast.py
     uv run python scripts/bench_intent_fast.py \\
-        --models Qwen2.5-1.5B-Instruct-4bit,Qwen2.5-3B-Instruct-4bit,gemma-4-e4b-it-4bit
+        --models gemma-4-e4b-it-4bit,Qwen2.5-3B-Instruct-4bit
     uv run python scripts/bench_intent_fast.py --json results.json
 """
 
@@ -369,7 +369,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--models",
-        default="Qwen2.5-1.5B-Instruct-4bit,Qwen2.5-3B-Instruct-4bit,gemma-4-e4b-it-4bit",
+        default="gemma-4-e4b-it-4bit",
         help="Comma-separated oMLX model IDs to evaluate.",
     )
     p.add_argument("--json", default="", help="Optional path to dump full results as JSON.")

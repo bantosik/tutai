@@ -70,12 +70,20 @@ def ocr(url: str, image_path: str | Path, languages: list[str] | None = None, fa
 
 
 def llm(
-    url: str, prompt: str, system: str | None = None, max_tokens: int = 512, temperature: float = 0.7
+    url: str, prompt: str, system: str | None = None, max_tokens: int = 512,
+    temperature: float = 0.7, model: str | None = None,
 ) -> str:
+    """Call /llm. `model`, when set, picks a non-default OpenAI-compatible
+    model id on the server side — used by skills with a `backend:` field
+    so short transformations can run on a small model and skip the 32B."""
     with _client(url) as c:
-        body = {"prompt": prompt, "max_tokens": max_tokens, "temperature": temperature}
+        body: dict[str, Any] = {
+            "prompt": prompt, "max_tokens": max_tokens, "temperature": temperature,
+        }
         if system:
             body["system"] = system
+        if model:
+            body["model"] = model
         r = c.post("/llm", json=body)
         r.raise_for_status()
         return r.json()["text"]
