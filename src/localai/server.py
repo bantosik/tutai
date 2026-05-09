@@ -366,11 +366,41 @@ class LLMRequest(BaseModel):
     # so a `kind: llm` skill marked `backend: gemma` runs on the small
     # model while default skills stay on the 32B. Empty/None = default.
     model: str | None = None
+    # Per-request backend route. None / "" / "default" → existing path
+    # (cached LLMInference or model-override over OpenAI-compatible local
+    # server). "haiku" → Anthropic Messages API (cloud); requires
+    # ANTHROPIC_API_KEY (or LOCALAI_ANTHROPIC_KEY) to be set in the server
+    # process env or models.anthropic_api_key in config.yaml.
+    backend: str | None = None
 
 
 @app.post("/llm")
 async def llm(req: LLMRequest) -> dict[str, Any]:
     m = _models_or_500()
+
+    if req.backend == "haiku":
+        # Cloud route — Anthropic Messages API. Skills opt in via
+        # `backend: haiku` in frontmatter; pipeline maps that to req.backend
+        # here. `req.model` carries the haiku-family model id (default
+        # comes from config.models.llm_haiku_model).
+        from localai.llm_anthropic import call_anthropic, AnthropicKeyMissing
+        model_id = (req.model or "").strip() or m.config.models.llm_haiku_model
+        try:
+            with measure("llm.generate", backend="haiku", model=model_id) as mt:
+                text = await call_anthropic(
+                    config=m.config.models,
+                    prompt=req.prompt,
+                    system=req.system,
+                    model=model_id,
+                    max_tokens=req.max_tokens,
+                    temperature=req.temperature,
+                )
+                mt["chars"] = len(text)
+            return {"text": text}
+        except AnthropicKeyMissing as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"Anthropic call failed: {exc}") from exc
 
     if req.model:
         # Model override path — direct HTTP, no inference-thread hop. Same

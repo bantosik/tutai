@@ -669,12 +669,11 @@ class Pipeline:
                 "LLM dispatch requires server mode (LOCALAI_SERVER must be set)"
             )
 
-        # Call LLM. `backend` (from skill frontmatter) → concrete model id
-        # via `_resolve_skill_backend`. None means: server uses its default
-        # (the 32B). `backend: gemma` re-uses the small model configured for
-        # /intent_fast — same llama-server / oMLX instance, no extra setup,
-        # ~3-5× faster on short transformations (translate/rephrase/summarize).
-        model_override = self._resolve_skill_backend(backend)
+        # Call LLM. `backend` (from skill frontmatter) → (model_id, backend_route)
+        # via `_resolve_skill_backend`. (None, None) → server default (32B).
+        # ("gemma-...", None) → small local model on the same llama-server/oMLX.
+        # ("claude-haiku-...", "haiku") → Anthropic Messages API (cloud).
+        model_override, backend_route = self._resolve_skill_backend(backend)
         response = client.llm(
             self.server_url,
             prompt=prompt,
@@ -682,6 +681,7 @@ class Pipeline:
             max_tokens=1000,
             temperature=0.0,
             model=model_override,
+            backend=backend_route,
         ).strip()
 
         # Route to output sink. notification message conveys the response
@@ -708,16 +708,26 @@ class Pipeline:
         # already lives in clipboard / notifications.
         return f"output={output_spec} chars={len(response)}"
 
-    def _resolve_skill_backend(self, backend: str | None) -> str | None:
-        """Map a skill's `backend:` label to the concrete model id sent to /llm.
-        Returns None when the skill should use the server's default (no override).
-        Two known labels; everything else passes through as a literal model id
-        for skill authors who want to pin a specific build."""
+    def _resolve_skill_backend(self, backend: str | None) -> tuple[str | None, str | None]:
+        """Map a skill's `backend:` label to (model_id, backend_route) sent
+        to /llm. backend_route picks the server-side branch:
+          - None  → existing path (cached LLMInference or model-override
+                    over the local OpenAI-compatible server)
+          - "haiku" → Anthropic Messages API
+
+        Known labels:
+          - None / "default"  → (None, None)               server's default 32B
+          - "gemma"           → (intent_fast_model, None)  small local model
+          - "haiku"           → (haiku_model, "haiku")     Anthropic cloud
+          - anything else     → (literal, None)            pin a specific local build
+        """
         if not backend or backend == "default":
-            return None
+            return (None, None)
         if backend == "gemma":
-            return self.config.models.llm_intent_fast_model or None
-        return backend
+            return (self.config.models.llm_intent_fast_model or None, None)
+        if backend == "haiku":
+            return (self.config.models.llm_haiku_model or None, "haiku")
+        return (backend, None)
 
     def _classify_intent_with_path(self, text: str) -> tuple[dict, str]:
         """Three-layer post-STT classification:

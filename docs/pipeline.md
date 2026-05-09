@@ -443,16 +443,37 @@ Is it a single-shot voice command?
 | [`cli_dispatch.py`](../src/localai/cli_dispatch.py) | Legacy `HANDLERS` dict (note, calendar, message, ...) |
 | [`datalog.py`](../src/localai/datalog.py) | events.jsonl + annotations.jsonl writers/readers |
 | [`app.py`](../src/localai/app.py) | rumps menu bar, wires WakeListener ↔ Pipeline |
-| `skills_builtin/*.md` | shipped skills (voice_note, dictation, translate, rephrase, summarize_clipboard, fix_grammar, explain_error) |
+| `skills_builtin/*.md` | shipped skills (voice_note, dictation, translate, rephrase, summarize_clipboard, fix_grammar, explain_error, ask, reply) |
 | [`config.py`](../src/localai/config.py) | `AppConfig` + YAML loading from `~/.config/localai/config.yaml` |
+
+## Per-skill LLM backend
+
+Skills opt into a non-default LLM via `backend:` in frontmatter. Resolved
+by [`pipeline._resolve_skill_backend`](../src/localai/pipeline.py).
+
+| Label    | Where                          | Latency (warm)    | Cost  | Use for |
+|----------|--------------------------------|-------------------|-------|---------|
+| (unset)  | local 32B (`llm_remote_model`) | 5-15s             | $0    | reasoning, long generation |
+| `gemma`  | local small (`llm_intent_fast_model`) | 1-3s       | $0    | short transformations |
+| `haiku`  | Anthropic Messages API (cloud) | typically <1s     | per-token | latency-critical / quality-critical |
+
+Cloud routing in `/llm`:
+
+- Pipeline calls `client.llm(..., model=<id>, backend=<route>)`.
+- Server checks `req.backend == "haiku"` first; on hit, delegates to
+  [`llm_anthropic.call_anthropic`](../src/localai/llm_anthropic.py) with
+  `model_id` (defaults to `config.models.llm_haiku_model`).
+- API key resolution: `LOCALAI_ANTHROPIC_KEY` env → `ANTHROPIC_API_KEY` env
+  → `models.anthropic_api_key` config. LaunchAgent doesn't see shell rc, so
+  for production set the env var in the server plist `EnvironmentVariables`
+  block.
+- Per-call telemetry: server logs `[anthropic] call model=... 0.620s
+  in_tok=423 out_tok=87 stop=end_turn key_src=env-anthropic` to
+  `/tmp/localai-server.err.log` so you can audit cost without a separate
+  dashboard.
 
 ## What's deliberately NOT in this pipeline (yet)
 
-- **Per-skill backend selection** — every LLM skill currently uses the
-  configured `llm_remote_model` (Qwen 32B). Faster classifier (gemma 4B)
-  for simple skills like translate would cut 5-8s per call. Wired by
-  adding `model:` field to skill frontmatter and threading through
-  `client.llm` → `/llm`.
 - **Hard refuse on missing permissions** — currently warn-only.
 - **Conversational state across utterances** — every command is
   independent; no "follow-up" turn handling.

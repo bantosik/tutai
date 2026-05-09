@@ -38,6 +38,14 @@ class ModelConfig:
     # URL/API key as `llm_remote_model`. Empty = no fast path; everything
     # routes through the slower 32B /intent.
     llm_intent_fast_model: str = ""
+    # Anthropic Messages API — opt-in cloud backend for skills marked
+    # `backend: haiku` in their frontmatter. Key resolution:
+    # LOCALAI_ANTHROPIC_KEY env > ANTHROPIC_API_KEY env > this field.
+    # Default model id used when a skill's `backend:` resolves to "haiku".
+    # Stored as plain text in config — for LaunchAgent production, prefer
+    # the env-var path via the plist EnvironmentVariables block.
+    anthropic_api_key: str = ""
+    llm_haiku_model: str = "claude-haiku-4-5"
     tts_model: str = ""
     tts_config: str = ""
 

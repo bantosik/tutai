@@ -71,11 +71,13 @@ def ocr(url: str, image_path: str | Path, languages: list[str] | None = None, fa
 
 def llm(
     url: str, prompt: str, system: str | None = None, max_tokens: int = 512,
-    temperature: float = 0.7, model: str | None = None,
+    temperature: float = 0.7, model: str | None = None, backend: str | None = None,
 ) -> str:
-    """Call /llm. `model`, when set, picks a non-default OpenAI-compatible
-    model id on the server side — used by skills with a `backend:` field
-    so short transformations can run on a small model and skip the 32B."""
+    """Call /llm. `model`, when set, picks a non-default model id on the
+    server side. `backend`, when "haiku", routes the call to Anthropic's
+    Messages API instead of the local OpenAI-compatible server. Both come
+    from the skill's frontmatter (`backend:` field) via
+    pipeline._resolve_skill_backend."""
     with _client(url) as c:
         body: dict[str, Any] = {
             "prompt": prompt, "max_tokens": max_tokens, "temperature": temperature,
@@ -84,6 +86,8 @@ def llm(
             body["system"] = system
         if model:
             body["model"] = model
+        if backend:
+            body["backend"] = backend
         r = c.post("/llm", json=body)
         r.raise_for_status()
         return r.json()["text"]
