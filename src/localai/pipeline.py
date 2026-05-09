@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -78,6 +79,7 @@ def _open_app_shortcut(text: str) -> dict | None:
 #   - dukt*  → "Duktuj" (real-world miss observed on user audio)
 #   - dikt*  → "Diktuj" / "Diktor" (similar mishear class)
 #   - dekt*  → "dektuj" (further mishear class — vowel slot widened to [yiue])
+#   - tykt*  → "Tyktuj" / "Tyktować" (D→T mishear, both are stops, observed)
 # Plus a single short (≤5 char) leading hallucinated word — Whisper's LM-bias
 # inserts plausible Polish words like "Pies"/"Tak"/"To" before the actual
 # trigger when the prefix audio starts with quiet preroll. The 5-char cap
@@ -89,7 +91,7 @@ def _open_app_shortcut(text: str) -> dict | None:
 # gracefully handles).
 _DICTATION_RE = re.compile(
     r"^\s*(?:\w{1,5}\s+)?"
-    r"(?:d[yiue]kt\w*|dictat\w*|start\s+dictation)"
+    r"(?:[dt][yiue]kt\w*|dictat\w*|start\s+dictation)"
     r"\b[\s,:.\-]*",
     re.IGNORECASE,
 )
@@ -206,6 +208,79 @@ def _decode_wav(data: bytes) -> tuple[np.ndarray, int]:
         raw = wav.readframes(n)
     audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     return audio, sr
+
+
+# ─── Audio cues ──────────────────────────────────────────────────────────
+
+
+def _play_sound_async(path: str) -> None:
+    """Fire-and-forget afplay on a system sound file.
+
+    Empty `path` = silent (config can opt out per-event). Runs afplay in
+    a daemon thread with .wait() so we can log the exit code — the
+    earlier Popen-and-forget form silently swallowed audio-routing
+    failures (afplay returning non-zero, child SIGPIPE, etc.). Threading
+    keeps it non-blocking from the dispatcher's perspective.
+    """
+    if not path:
+        return
+
+    def _run() -> None:
+        try:
+            proc = subprocess.run(
+                ["afplay", path],
+                capture_output=True, text=True, timeout=5.0, check=False,
+            )
+            if proc.returncode != 0 or proc.stderr:
+                logger.warning(
+                    "afplay %s rc=%d stderr=%r",
+                    path, proc.returncode, (proc.stderr or "")[:200],
+                )
+            else:
+                logger.info("afplay %s done", path)
+        except Exception:
+            logger.exception("afplay failed for %s", path)
+
+    threading.Thread(target=_run, daemon=True, name="cue-sound").start()
+
+
+def _speak_async(server_url: str, text: str) -> None:
+    """Synthesize `text` via the server's /tts endpoint and play it.
+
+    Runs in a daemon thread so the dispatcher returns immediately — TTS
+    round-trip plus playback can be 1-3s on a long sentence and we don't
+    want to hold the pipeline lock or block other UI updates on it.
+    afplay runs blocking inside that worker, which is fine.
+    """
+    if not text or not server_url:
+        return
+
+    def _run() -> None:
+        try:
+            with measure("skill.speak", chars=len(text)) as m:
+                wav_bytes = client.tts_to_bytes(server_url, text)
+                m["bytes"] = len(wav_bytes)
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+                f.write(wav_bytes)
+                tmp_path = f.name
+            try:
+                proc = subprocess.run(
+                    ["afplay", tmp_path],
+                    capture_output=True, text=True, timeout=30.0, check=False,
+                )
+                if proc.returncode != 0 or proc.stderr:
+                    logger.warning(
+                        "afplay tts rc=%d stderr=%r",
+                        proc.returncode, (proc.stderr or "")[:200],
+                    )
+                else:
+                    logger.info("afplay tts done bytes=%d", len(wav_bytes))
+            finally:
+                Path(tmp_path).unlink(missing_ok=True)
+        except Exception:
+            logger.exception("TTS playback failed")
+
+    threading.Thread(target=_run, daemon=True, name="tts-speak").start()
 
 
 # ─── Pipeline ─────────────────────────────────────────────────────────────
@@ -391,6 +466,7 @@ class Pipeline:
             except Exception:
                 logger.exception("Transcription failed")
                 phases.finish()
+                _play_sound_async(self.config.feedback.sound_error)
                 if on_status:
                     on_status("Error: transcription")
                 return
@@ -426,6 +502,7 @@ class Pipeline:
             except Exception:
                 logger.exception("Intent classification failed")
                 phases.finish()
+                _play_sound_async(self.config.feedback.sound_error)
                 if on_status:
                     on_status("Error: intent")
                 return
@@ -470,6 +547,7 @@ class Pipeline:
                             result=f"unknown intent: {intent_name}",
                             duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
                         )
+                        _play_sound_async(self.config.feedback.sound_error)
                         if on_status:
                             on_status(f"Unknown: {intent_name}")
                         return
@@ -482,6 +560,7 @@ class Pipeline:
                     uid=uid, intent=intent_name, ok=False, result=str(exc),
                     duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
                 )
+                _play_sound_async(self.config.feedback.sound_error)
                 if on_status:
                     on_status("Error: dispatch")
                 return
@@ -492,6 +571,7 @@ class Pipeline:
                 duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
             )
             phases.finish()
+            _play_sound_async(self.config.feedback.sound_done)
             if on_status:
                 on_status(f"Done: {intent_name}")
 
@@ -552,6 +632,10 @@ class Pipeline:
             _notify("LocalAI", "Nic do zapisania (sam trigger).")
             return
 
+        # `spoke` defaults False; only LLM skills with `speak` in `output:`
+        # set it. Caller uses it to suppress the done-cue sound (the spoken
+        # response is the indicator).
+        spoke = False
         dispatch_t0 = time.monotonic()
         try:
             with phases.step("dispatch", intent=intent_label):
@@ -560,22 +644,20 @@ class Pipeline:
                     result = HANDLERS["note"]({"title": title, "body": body})
                     _notify(f"LocalAI: {skill_name}", body[:80])
                 elif kind == "dictation":
-                    import subprocess
                     subprocess.run(["pbcopy"], input=body, text=True, check=False)
                     result = f"copied {len(body)} chars to clipboard"
                     _notify(f"LocalAI: {skill_name}", body[:80])
                 elif kind == "llm":
-                    result = self._handle_llm_skill(
+                    result, spoke = self._handle_llm_skill(
                         skill_name=skill_name,
                         dispatch_spec=dispatch_spec,
                         backend=payload.get("backend"),
                         prompt_template=payload.get("body", "") or "",
                         transcript_body=body,
                     )
-                    # _handle_llm_skill already routes the response to its
-                    # configured output sink (clipboard / notification /
-                    # both) and returns a one-line status describing what
-                    # happened, suitable for the dispatch log.
+                    # _handle_llm_skill routes the response to its declared
+                    # output sinks (clipboard / notification / speak) and
+                    # returns (status_for_log, spoke_flag).
                 else:
                     raise RuntimeError(
                         f"skill {skill_name!r} declared unknown dispatch kind: {kind!r}"
@@ -588,6 +670,7 @@ class Pipeline:
                 uid=uid, intent=intent_label, ok=False, result=str(exc),
                 duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
             )
+            _play_sound_async(self.config.feedback.sound_error)
             if on_status:
                 on_status("Error: dispatch")
             return
@@ -597,6 +680,8 @@ class Pipeline:
             duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
         )
         phases.finish()
+        if not spoke:
+            _play_sound_async(self.config.feedback.sound_done)
         if on_status:
             on_status(f"Done: {skill_name}")
 
@@ -608,24 +693,26 @@ class Pipeline:
         backend: str | None,
         prompt_template: str,
         transcript_body: str,
-    ) -> str:
+    ) -> tuple[str, bool]:
         """Execute an LLM-driven skill: collect declared inputs, render
         the prompt template, call the LLM, route the response to the
-        configured output sink. Returns a one-line status describing
-        what happened (for the dispatch log).
+        configured output sinks. Returns `(status, spoke)` where `status`
+        is a one-line summary for the dispatch log and `spoke` is True
+        when the skill dispatched audio output via /tts (caller uses
+        this to suppress the success-cue sound, since the spoken response
+        is itself the indicator).
 
         Inputs available via `inputs:` in skill frontmatter:
           - `transcript`  — the user's words after the trigger prefix
           - `clipboard`   — current pbpaste content
           - `frontmost`   — name of frontmost macOS app (osascript)
-        Output sinks via `output:`:
-          - `clipboard`              — pbcopy the response, brief notify
-          - `notification`           — full response in notification (≤200 chars)
-          - `clipboard+notification` — both
-          - (extensible: speak, append-to-vault — TODO)
+        Output sinks via `output:` (combine with `+`):
+          - `clipboard`     — pbcopy the response
+          - `notification`  — show response in macOS notification (≤200 chars)
+          - `speak`         — synthesize via Piper (server /tts) and play
+          - (extensible: append-to-vault — TODO)
         """
         from localai.cli_dispatch import _notify
-        import subprocess
 
         inputs_spec = list(dispatch_spec.get("inputs", []) or [])
         output_spec = str(dispatch_spec.get("output", "notification") or "notification")
@@ -684,9 +771,10 @@ class Pipeline:
             backend=backend_route,
         ).strip()
 
-        # Route to output sink. notification message conveys the response
-        # itself for `notification` sinks; for `clipboard` sinks the
-        # notification is just a confirmation + preview.
+        # Route to output sinks. Notification copy carries the response
+        # itself for `notification` sinks; for clipboard-only sinks the
+        # notification is a brief confirmation. `speak` fires TTS in a
+        # daemon thread so we return without waiting on audio playback.
         if "clipboard" in output_spec:
             try:
                 subprocess.run(
@@ -703,10 +791,15 @@ class Pipeline:
             # preview so the user knows it's done.
             _notify(f"LocalAI: {skill_name}", response[:80])
 
-        # Return a one-line summary for the dispatch log. Don't dump the
-        # full LLM response — events.jsonl doesn't need to mirror what
-        # already lives in clipboard / notifications.
-        return f"output={output_spec} chars={len(response)}"
+        spoke = False
+        if "speak" in output_spec:
+            _speak_async(self.server_url or "", response)
+            spoke = True
+
+        # Return summary + spoke flag. Don't dump the full LLM response —
+        # events.jsonl doesn't need to mirror what already lives in the
+        # clipboard / notification / TTS sinks.
+        return f"output={output_spec} chars={len(response)}", spoke
 
     def _resolve_skill_backend(self, backend: str | None) -> tuple[str | None, str | None]:
         """Map a skill's `backend:` label to (model_id, backend_route) sent

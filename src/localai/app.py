@@ -16,7 +16,7 @@ from PyObjCTools import AppHelper
 
 from localai.config import AppConfig
 from localai.datalog import make_logger
-from localai.pipeline import Pipeline
+from localai.pipeline import Pipeline, _play_sound_async
 from localai.wake_listener import (
     S_ARMED,
     S_LISTENING,
@@ -200,6 +200,12 @@ class LocalAIApp(rumps.App):
         elif state == S_ARMED:
             label = "Status: armed — speak"
             icon_state = "armed"
+            # Capture-start cue: wake fired and we're now recording. Plays
+            # exactly once per ARMED transition (state changes only fire
+            # on actual transitions, so re-entering the same state is a
+            # no-op). Independent of the capture-end and dispatch-done
+            # cues handled elsewhere.
+            _play_sound_async(self.config.feedback.sound_capture_start)
         elif state == S_PAUSED:
             label = "Status: paused"
             icon_state = "paused"
@@ -293,6 +299,11 @@ class LocalAIApp(rumps.App):
         registry hit detected during prefix-STT (None if no trigger).
         Surfaces a per-utterance menu row, runs the pipeline with a status
         callback that updates *that* row, and removes the row when done."""
+        # Capture-end cue: the wake listener has finalized audio capture
+        # and handed us the buffer. Plays before pipeline kickoff so the
+        # user hears "got it" the moment the mic stops, not after STT
+        # completes.
+        _play_sound_async(self.config.feedback.sound_capture_end)
         initial_label = (
             f"Queued ({match.payload.get('kind')})"
             if match is not None and isinstance(match.payload, dict)

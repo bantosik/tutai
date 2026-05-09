@@ -31,11 +31,12 @@ capture:
 dispatch:
   kind: llm
   inputs: [transcript]
-  output: clipboard+notification
+  output: clipboard+notification+speak
 permissions:
   - llm.complete
   - clipboard.write
   - notify
+  - tts.synthesize
 ---
 Odpowiadasz krótko i konkretnie na jednorazowe pytanie użytkownika.
 

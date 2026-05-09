@@ -100,11 +100,34 @@ class DataLoggingConfig:
 
 
 @dataclass
+class FeedbackConfig:
+    """Audio cues for pipeline state changes.
+
+    Four events:
+      - `sound_capture_start`: wake fired, capture begun. The "I heard
+        you, recording now" cue.
+      - `sound_capture_end`:   silence/timeout, audio captured. The "got
+        it, processing now" cue.
+      - `sound_done`:          dispatch finished successfully. Skills
+        whose `output:` includes `speak` suppress this — their spoken
+        response is itself the completion signal.
+      - `sound_error`:         STT/intent/dispatch failure.
+    Empty path = silent for that event.
+    """
+
+    sound_capture_start: str = "/System/Library/Sounds/Tink.aiff"
+    sound_capture_end: str = "/System/Library/Sounds/Bottle.aiff"
+    sound_done: str = "/System/Library/Sounds/Pop.aiff"
+    sound_error: str = "/System/Library/Sounds/Basso.aiff"
+
+
+@dataclass
 class AppConfig:
     models: ModelConfig = field(default_factory=ModelConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     wake: WakeConfig = field(default_factory=WakeConfig)
     data_logging: DataLoggingConfig = field(default_factory=DataLoggingConfig)
+    feedback: FeedbackConfig = field(default_factory=FeedbackConfig)
     models_dir: str = "~/.local/share/localai/models"
     system_prompt: str = "You are a helpful assistant. Be concise."
 
@@ -125,11 +148,13 @@ def _dict_to_config(data: dict) -> AppConfig:
     audio = AudioConfig(**data.get("audio", {}))
     wake = WakeConfig(**data.get("wake", {}))
     data_logging = DataLoggingConfig(**data.get("data_logging", {}))
+    feedback = FeedbackConfig(**data.get("feedback", {}))
     return AppConfig(
         models=models,
         audio=audio,
         wake=wake,
         data_logging=data_logging,
+        feedback=feedback,
         models_dir=data.get("models_dir", AppConfig.models_dir),
         system_prompt=data.get("system_prompt", AppConfig.system_prompt),
     )
