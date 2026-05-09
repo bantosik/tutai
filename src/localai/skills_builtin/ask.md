@@ -4,6 +4,7 @@ description: Odpowiada krótko na jednorazowe pytanie z głosu — fakt, definic
 backend: haiku
 triggers:
   - "co to"
+  - "czy wiesz może"
   - "co to jest"
   - "co znaczy"
   - "ile"
