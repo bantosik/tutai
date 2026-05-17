@@ -272,7 +272,7 @@ def main() -> int:
     system_prompt = args.system or INTENT_SYSTEM_PROMPT
     user_message = date_context + text
 
-    print(f"Loading LLM...", file=sys.stderr)
+    print("Loading LLM...", file=sys.stderr)
     llm = LLMInference(config.models)
     try:
         llm.load()

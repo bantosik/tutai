@@ -12,7 +12,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 
 from localai.config import load_config

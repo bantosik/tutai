@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import wave
 from pathlib import Path
 
 from localai.config import load_config

@@ -40,7 +40,7 @@ from pydantic import BaseModel, Field
 
 from localai.cli_intent import INTENT_SYSTEM_PROMPT
 from localai.config import AppConfig, load_config
-from localai.datalog import DataLogger, NullLogger, make_logger
+from localai.datalog import DataLogger
 from localai.intent_prompts import (
     ALL_INTENT_LABELS,
     CLASSIFIER_SYSTEM,

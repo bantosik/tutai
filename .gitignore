@@ -12,3 +12,18 @@ venv/
 .DS_Store
 resources/
 .idea/
+
+# Test / lint caches
+.pytest_cache/
+.ruff_cache/
+
+# Environment / secrets — never commit
+.env
+.env.*
+
+# Logs
+*.log
+
+# Editor / agent tooling
+.claude/
+.vscode/

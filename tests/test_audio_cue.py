@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import time
 
-import pytest
 
 
 def test_helper_importable_from_pipeline() -> None:

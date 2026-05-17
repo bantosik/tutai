@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -446,7 +446,6 @@ class WakeListener:
                 self._wake_cooldown_until = time.monotonic() + _WAKE_COOLDOWN_S
                 self._set_state(S_LISTENING)
             _log("armed cancelled")
-            ticks = self._vad_above + self._vad_below
             peak = (
                 float(np.max(np.abs(cancelled_audio)))
                 if len(cancelled_audio) else 0.0
