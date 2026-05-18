@@ -1,31 +1,34 @@
 ---
-name: next_action
-description: Identyfikuje JEDEN konkretny następny krok w stylu GTD ("Getting Things Done") — fizyczną akcję wykonalną w <30 minut, która rusza sprawę z miejsca. Wejście to opis sytuacji / zadania / blokady (głos lub schowek). Inaczej niż ask (które odpowiada na pytanie) i inaczej niż key_points (które wymienia wszystko) — next_action zwraca DOKŁADNIE jedno działanie. NIE używaj jeśli pasuje ask, summarize_clipboard, key_points, rephrase, fix_grammar, translate, reply, voice_note ani dictation.
-backend: haiku
-triggers:
-  - "następny krok"
-  - "co dalej"
-  - "co teraz"
-  - "next action"
-  - "next step"
-  - "what should i do next"
-  - "co powinienem zrobić"
-  - "co powinnam zrobić"
-  - "od czego zacząć"
-capture:
-  silence_s: 1.5
-  max_s: 12.0
-dispatch:
-  kind: llm
-  inputs: [transcript, clipboard]
-  output: clipboard+notification
-permissions:
-  - llm.complete
-  - clipboard.read
-  - clipboard.write
-  - notify
+name: next-action
+description: Identifies ONE concrete next step in GTD (Getting Things Done) style — a physical action doable in under 30 minutes that unsticks the situation. Input is a description of a situation, task, or blocker (voice or clipboard). Unlike `ask` (which answers a question) or `key-points` (which lists everything), `next-action` returns exactly one action. Use when the user says "następny krok", "co dalej", "co teraz", "next action", "next step", "od czego zacząć", "co powinienem zrobić", or "co powinnam zrobić". Do NOT use if `ask`, `summarize-clipboard`, `key-points`, `rephrase`, `fix-grammar`, `translate`, `reply`, `voice-note`, or `dictation` fits better.
+license: MIT
+metadata:
+  localai:
+    backend: haiku
+    triggers:
+      - "następny krok"
+      - "co dalej"
+      - "co teraz"
+      - "next action"
+      - "next step"
+      - "what should i do next"
+      - "co powinienem zrobić"
+      - "co powinnam zrobić"
+      - "od czego zacząć"
+    capture:
+      silence_s: 1.5
+      max_s: 12.0
+    dispatch:
+      kind: llm
+      inputs: [transcript, clipboard]
+      output: clipboard+notification
+    permissions:
+      - llm.complete
+      - clipboard.read
+      - clipboard.write
+      - notify
 ---
-Identyfikujesz **JEDEN konkretny następny krok** w stylu GTD (David Allen, „Getting Things Done"). Twój output to fizyczna akcja, którą można rozpocząć w ciągu 2 minut i ukończyć w <30 minut, i która faktycznie rusza sprawę z miejsca.
+Identyfikujesz **JEDEN konkretny następny krok** w stylu GTD (David Allen, „Getting Things Done"). Twój output to fizyczna akcja, którą można rozpocząć w ciągu 2 minut i ukończyć w pod 30 minut, i która faktycznie rusza sprawę z miejsca.
 
 OPIS SYTUACJI / ZADANIA (priorytet: SCHOWEK; jeśli pusty — użyj GŁOSU):
 

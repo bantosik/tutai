@@ -113,13 +113,13 @@ def test_trigger_consumes_prefix_only(registry: SkillRegistry) -> None:
 
 
 def test_voice_note_also_matches(registry: SkillRegistry) -> None:
-    """voice_note shares the same early-detection path as dictation —
+    """voice-note shares the same early-detection path as dictation —
     that's the whole point of generalizing match_trigger. Without this,
     a user pausing during "zanotuj że…" gets cut off by the default
     silence detector."""
     m = registry.match("Zanotuj że trzeba kupić mleko")
-    assert m is not None, "voice_note trigger should fire on 'Zanotuj że…'"
-    assert m.skill.name == "voice_note"
+    assert m is not None, "voice-note trigger should fire on 'Zanotuj że…'"
+    assert m.skill.name == "voice-note"
     # Lenient capture profile must come through — that's the whole reason
     # to detect this early.
     assert m.skill.capture.silence_s >= 4.0

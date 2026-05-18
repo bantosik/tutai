@@ -1,29 +1,32 @@
 ---
 name: assumptions
-description: Wyciąga niejawne założenia z tekstu w schowku — przesłanki, na których teza autora milcząco się opiera, a które mogą okazać się fałszywe lub kontrowersyjne. Pokazuje warunki, pod którymi argument przestaje działać. NIE używaj jeśli pasuje rephrase, summarize_clipboard, fix_grammar, ask, translate, reply, voice_note ani dictation.
-backend: haiku
-triggers:
-  - "jakie są założenia"
-  - "wskaż założenia"
-  - "co tu założono"
-  - "co jest założone"
-  - "ukryte założenia"
-  - "niejawne założenia"
-  - "list assumptions"
-  - "what is assumed"
-  - "hidden assumptions"
-capture:
-  silence_s: 1.5
-  max_s: 8.0
-dispatch:
-  kind: llm
-  inputs: [transcript, clipboard]
-  output: clipboard+notification
-permissions:
-  - llm.complete
-  - clipboard.read
-  - clipboard.write
-  - notify
+description: Extracts implicit assumptions from an argument in the clipboard or voice — the unstated premises the author's thesis silently rests on. Returns 3-6 assumptions ranked by how damaging each would be if false. Use when the user says "jakie są założenia", "wskaż założenia", "co tu założono", "ukryte założenia", "niejawne założenia", "list assumptions", "what is assumed", or "hidden assumptions". Do NOT use if `rephrase`, `summarize-clipboard`, `fix-grammar`, `ask`, `translate`, `reply`, `voice-note`, or `dictation` fits better.
+license: MIT
+metadata:
+  localai:
+    backend: haiku
+    triggers:
+      - "jakie są założenia"
+      - "wskaż założenia"
+      - "co tu założono"
+      - "co jest założone"
+      - "ukryte założenia"
+      - "niejawne założenia"
+      - "list assumptions"
+      - "what is assumed"
+      - "hidden assumptions"
+    capture:
+      silence_s: 1.5
+      max_s: 8.0
+    dispatch:
+      kind: llm
+      inputs: [transcript, clipboard]
+      output: clipboard+notification
+    permissions:
+      - llm.complete
+      - clipboard.read
+      - clipboard.write
+      - notify
 ---
 Wyciągasz **niejawne założenia** z argumentu — przesłanki, których autor wprost nie wypowiedział, a bez których jego wniosek się nie trzyma. Twoje zadanie: pokazać warunki, pod którymi argument przestaje działać.
 

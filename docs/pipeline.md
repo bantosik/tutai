@@ -302,7 +302,7 @@ speech to action complete.
 | "Przetłumacz to" | 0.6s | 0.5s (gemma) | 6-10s (LLM) | **~7-12s** |
 | "Zanotuj że X" (mid-flight matched) | 1-3s | 0 (mid-flight) | 0.1s (Notes.app) | **~1.5-3.5s** |
 | "Dyktuj X X X..." (mid-flight matched) | 2-5s | 0 (mid-flight) | 0.05s (pbcopy) | **~2-5s** |
-| "Co to za błąd" (gemma → explain_error) | 0.6s | 0.5s | 5-8s (LLM) | **~6-9s** |
+| "Co to za błąd" (gemma → explain-error) | 0.6s | 0.5s | 5-8s (LLM) | **~6-9s** |
 | "Dodaj do kalendarza X" (legacy) | 0.6s | 5-15s (gemma+Qwen) | 0.5s | **~6-16s** |
 | Cold gemma classify | + 3-5s on first call after restart | | | |
 
@@ -443,7 +443,7 @@ Is it a single-shot voice command?
 | [`cli_dispatch.py`](../src/localai/cli_dispatch.py) | Legacy `HANDLERS` dict (note, calendar, message, ...) |
 | [`datalog.py`](../src/localai/datalog.py) | events.jsonl + annotations.jsonl writers/readers |
 | [`app.py`](../src/localai/app.py) | rumps menu bar, wires WakeListener ↔ Pipeline |
-| `skills_builtin/*.md` | shipped skills (voice_note, dictation, translate, rephrase, summarize_clipboard, fix_grammar, explain_error, ask, reply) |
+| `skills_builtin/*/SKILL.md` | shipped skills, one directory per skill (voice-note, dictation, translate, rephrase, summarize-clipboard, fix-grammar, explain-error, ask, reply, assumptions, key-points, name-concept, next-action, steelman) |
 | [`config.py`](../src/localai/config.py) | `AppConfig` + YAML loading from `~/.config/localai/config.yaml` |
 
 ## Per-skill LLM backend

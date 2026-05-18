@@ -21,7 +21,7 @@ from localai.skills import builtin_skills_dir, parse_skill_file, required_permis
 
 @pytest.fixture
 def ask_skill():
-    path = builtin_skills_dir() / "ask.md"
+    path = builtin_skills_dir() / "ask" / "SKILL.md"
     assert path.exists(), f"built-in ASK skill missing at {path}"
     return parse_skill_file(path)
 

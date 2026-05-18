@@ -1,39 +1,60 @@
-"""Skill registry — markdown-defined trigger registry for the voice pipeline.
+"""Skill registry — SKILL.md-defined trigger registry for the voice pipeline.
 
-A skill is a markdown file with YAML frontmatter:
+Skills follow the Agent Skills open standard (https://agentskills.io). Each
+skill lives in its own directory; the directory name equals the skill name
+(kebab-case, matches `^[a-z0-9]+(-[a-z0-9]+)*$`). Inside the directory:
+
+    voice-note/
+    ├── SKILL.md       # REQUIRED — metadata + body
+    ├── scripts/       # optional — executable code for kind:shell / kind:python
+    ├── references/    # optional — long-form docs loaded on demand
+    └── assets/        # optional — templates, data files
+
+SKILL.md frontmatter — spec-standard fields at top level, localai-private
+fields under `metadata.localai`:
 
     ---
-    name: voice_note
-    description: Zapisuje dyktowaną notatkę do macOS Notes.
-    triggers:
-      - "zanotuj"
-      - "zapisz notatkę"
-      - "do inboxa"
-    capture:
-      silence_s: 4.0
-      max_s: 180.0
-    dispatch:
-      kind: note
-    permissions:
-      - notes.create
-      - notify
+    name: voice-note
+    description: Saves a dictated note to macOS Notes. Use when the user says
+      "zanotuj", "zanotuj że X", "zapisz notatkę", "save note", or otherwise
+      asks to capture a thought.
+    license: MIT
+    metadata:
+      localai:
+        triggers:
+          - "zanotuj"
+          - "zanotuj że"
+          - "save note"
+        capture:
+          silence_s: 4.0
+          max_s: 180.0
+        dispatch:
+          kind: note
+        permissions: [notes.create, notify]
     ---
 
-    (body — documentation/prompt template, currently informational only)
+    (body — prompt template for kind:llm, or human docs for kind:shell/python)
 
-Triggers are literal phrases. `*` at the end of a whitespace-separated word
-expands to `\\w*` (so `dyktuj*` matches dyktuj, dyktuję, dyktuje). Compilation
-also tolerates leading whitespace, one short (≤5 char) hallucinated word
-before the phrase (Whisper LM-bias prepends "Pies"/"To"/etc. on quiet
-preroll), trailing connectors (comma/colon/dash), and an optional Polish
-"że" / English "that" right after the trigger phrase — so `"zanotuj"`
-matches `zanotuj X`, `zanotuj że X`, and `To zanotuj X`, with the
-prefix-stripper removing everything up to the body.
+`triggers` drives mid-capture profile switching: phrases compile to
+prefix-matching regexes; a hit during prefix-STT swaps the capture window
+to the skill's lenient `capture` profile (so long-form notes survive
+mid-sentence pauses). `*` at the end of a word expands to `\\w*` (so
+`dyktuj*` matches dyktuj/dyktuje/dyktować). Compilation also tolerates
+one short (≤5 char) hallucinated leading word (Whisper LM-bias preroll),
+trailing connectors, and Polish `że` / English `that`.
 
-Built-in skills ship in `localai/skills_builtin/*.md`. User skills live in
-`~/.config/localai/skills/*.md` and override built-ins by `name`. The
-registry watches both directories with 2-second polling — edit a skill
-file, save, next utterance picks it up. Zero restarts.
+Backward-compat shim: the parser also accepts the legacy flat layout
+(`*.md` in the skills dir with top-level `triggers`/`capture`/`dispatch`/
+`permissions`). Both shapes load until removal. Migration guide:
+`docs/SKILL_MD_SPEC.md`.
+
+Discovery scans:
+- Built-ins: `localai/skills_builtin/*/SKILL.md` + legacy flat `*.md`.
+- User: `~/.localai/skills/*/SKILL.md` (spec) and `~/.config/localai/skills/`
+  (legacy); both scanned, user skills override built-ins by name.
+
+The registry watches all source directories with 2-second polling — edit
+a skill file, save, next utterance picks it up. Zero restarts.
 """
 
 from __future__ import annotations
@@ -103,6 +124,12 @@ def required_permissions(dispatch: dict[str, Any]) -> set[str]:
     return base
 
 
+# Spec §3.1: kebab-case name regex.
+_SPEC_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+# Legacy snake_case (accepted by shim, warned).
+_LEGACY_NAME_RE = re.compile(r"^[a-z0-9]+(_[a-z0-9]+)*$")
+
+
 @dataclass
 class Skill:
     """Parsed skill definition. Carries everything WakeListener and Pipeline
@@ -127,9 +154,36 @@ class Skill:
     # parse time so registry.match() doesn't recompile on every utterance.
     compiled_triggers: list[re.Pattern[str]] = field(default_factory=list)
 
+    # ── Spec §3.2 optional top-level fields ─────────────────────────────
+    license: str | None = None
+    compatibility: str | None = None
+
+    # ── Spec §5.4 / §5.5 — shell-class skill extensions ─────────────────
+    # Free-form dicts; harness only acts on the keys it knows about.
+    requires: dict[str, Any] = field(default_factory=dict)
+    install: list[dict[str, Any]] = field(default_factory=list)
+    sandbox: dict[str, Any] = field(default_factory=dict)
+
+    # Set by SkillRegistry after dep resolution (Phase 2). When non-empty
+    # the skill is marked inactive — appears in /skills with a reason,
+    # never selected by the gemma classifier, never trigger-matches.
+    inactive_reason: str | None = None
+
     @property
     def kind(self) -> str:
         return self.dispatch.get("kind", "unknown")
+
+    @property
+    def bundle_dir(self) -> Path:
+        """Directory holding optional scripts/, references/, assets/. For
+        spec-layout skills this is the parent of SKILL.md; for legacy
+        flat files there is no bundle — returns the file's parent (safe
+        but nothing useful is there)."""
+        return self.source_path.parent
+
+    @property
+    def is_active(self) -> bool:
+        return self.inactive_reason is None
 
     def missing_permissions(self) -> set[str]:
         """Permissions required by this skill's dispatch (kind + inputs +
@@ -190,8 +244,17 @@ def _parse_capture(raw: dict | None, fallback: CaptureProfile) -> CaptureProfile
 
 
 def parse_skill_file(path: Path) -> Skill:
-    """Parse a single skill markdown file. Raises ValueError on malformed
-    frontmatter or missing required fields."""
+    """Parse a SKILL.md (spec layout) or legacy flat *.md skill file.
+
+    Reads spec-standard fields (`name`, `description`, `license`,
+    `compatibility`) from the top level of frontmatter. Reads
+    localai-private fields (`triggers`, `capture`, `dispatch`,
+    `permissions`, `backend`, `requires`, `install`, `sandbox`) from
+    `metadata.localai.*` with a fallback to top-level keys for the
+    legacy layout. Top-level fallbacks log a deprecation note.
+
+    Raises ValueError on malformed frontmatter, missing required fields,
+    name-regex violation, or kind/dir mismatch."""
     text = path.read_text(encoding="utf-8")
     if not text.lstrip().startswith("---"):
         raise ValueError(f"{path}: missing YAML frontmatter")
@@ -201,39 +264,122 @@ def parse_skill_file(path: Path) -> Skill:
     fm = yaml.safe_load(parts[1]) or {}
     body = parts[2].strip()
 
+    # ── Spec-standard top-level fields ────────────────────────────────
     name = fm.get("name")
     if not isinstance(name, str) or not name.strip():
         raise ValueError(f"{path}: 'name' is required and must be a non-empty string")
+    name = name.strip()
 
-    triggers = fm.get("triggers", [])
+    if _SPEC_NAME_RE.match(name):
+        pass  # spec-compliant kebab-case
+    elif _LEGACY_NAME_RE.match(name):
+        _log(
+            f"deprecated: {path.name} uses snake_case name {name!r}; "
+            f"rename to kebab-case per https://agentskills.io/specification"
+        )
+    else:
+        raise ValueError(
+            f"{path}: 'name' must match {_SPEC_NAME_RE.pattern} "
+            f"(or legacy {_LEGACY_NAME_RE.pattern})"
+        )
+
+    # Spec §3.1: SKILL.md name must match its parent directory.
+    if path.name == "SKILL.md" and name != path.parent.name:
+        raise ValueError(
+            f"{path}: 'name' ({name!r}) must equal parent directory name "
+            f"({path.parent.name!r}) per Agent Skills spec §3.1"
+        )
+
+    description = str(fm.get("description", ""))
+    if "<" in description or ">" in description:
+        # Spec §3.1: prompt-injection guard. Warn, don't fail — some skills
+        # legitimately use angle brackets (e.g. "<url>") in their human text.
+        _log(f"warning: {path.name} description contains '<' or '>' — prompt-injection risk")
+
+    license_str = fm.get("license")
+    license_str = license_str.strip() if isinstance(license_str, str) and license_str.strip() else None
+
+    compatibility = fm.get("compatibility")
+    compatibility = (
+        compatibility.strip()
+        if isinstance(compatibility, str) and compatibility.strip()
+        else None
+    )
+
+    # ── localai-private fields: prefer metadata.localai, fall back to top-level ─
+    metadata = fm.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        raise ValueError(f"{path}: 'metadata' must be a mapping if present")
+    meta_localai = metadata.get("localai") or {}
+    if not isinstance(meta_localai, dict):
+        raise ValueError(f"{path}: 'metadata.localai' must be a mapping if present")
+
+    legacy_keys_used: list[str] = []
+
+    def _field(key: str, default: Any = None) -> Any:
+        """Read a localai-private field, preferring metadata.localai over
+        top-level. Track which legacy keys were used so we can log a
+        single deprecation note per file."""
+        if key in meta_localai:
+            return meta_localai[key]
+        if key in fm:
+            legacy_keys_used.append(key)
+            return fm[key]
+        return default
+
+    triggers = _field("triggers", [])
     if not isinstance(triggers, list) or not triggers:
-        raise ValueError(f"{path}: 'triggers' must be a non-empty list")
+        raise ValueError(
+            f"{path}: 'triggers' must be a non-empty list (under metadata.localai)"
+        )
     if not all(isinstance(t, str) and t.strip() for t in triggers):
         raise ValueError(f"{path}: all triggers must be non-empty strings")
 
-    dispatch = fm.get("dispatch", {})
+    dispatch = _field("dispatch", {})
     if not isinstance(dispatch, dict):
         raise ValueError(f"{path}: 'dispatch' must be a mapping (got {type(dispatch).__name__})")
     if not isinstance(dispatch.get("kind"), str):
         raise ValueError(f"{path}: 'dispatch.kind' is required and must be a string")
 
-    permissions = fm.get("permissions", [])
+    permissions = _field("permissions", [])
     if not isinstance(permissions, list):
         raise ValueError(f"{path}: 'permissions' must be a list")
 
-    backend_raw = fm.get("backend")
+    backend_raw = _field("backend")
     if backend_raw is not None and not isinstance(backend_raw, str):
         raise ValueError(f"{path}: 'backend' must be a string when set")
     backend = backend_raw.strip() if isinstance(backend_raw, str) and backend_raw.strip() else None
 
+    # Phase 2: requires / install / sandbox (parsed unconditionally; only
+    # acted on for shell-class kinds in pipeline + registry).
+    requires = _field("requires", {})
+    if not isinstance(requires, dict):
+        raise ValueError(f"{path}: 'requires' must be a mapping if present")
+
+    install = _field("install", [])
+    if not isinstance(install, list):
+        raise ValueError(f"{path}: 'install' must be a list if present")
+    if not all(isinstance(step, dict) for step in install):
+        raise ValueError(f"{path}: every 'install' step must be a mapping")
+
+    sandbox = _field("sandbox", {})
+    if not isinstance(sandbox, dict):
+        raise ValueError(f"{path}: 'sandbox' must be a mapping if present")
+
     # Default capture profile is lenient — most skills are user-facing
     # and benefit from tolerance for pauses. Skills that want tight
     # behavior (e.g. open_app once it migrates) override explicitly.
-    capture = _parse_capture(fm.get("capture"), CaptureProfile(silence_s=4.0, max_s=180.0))
+    capture = _parse_capture(_field("capture"), CaptureProfile(silence_s=4.0, max_s=180.0))
+
+    if legacy_keys_used:
+        _log(
+            f"deprecated: {path.name} reads {sorted(set(legacy_keys_used))} from "
+            f"top-level; nest under metadata.localai per Agent Skills spec §5"
+        )
 
     skill = Skill(
-        name=name.strip(),
-        description=str(fm.get("description", "")),
+        name=name,
+        description=description,
         triggers=[t.strip() for t in triggers],
         capture=capture,
         dispatch=dispatch,
@@ -241,6 +387,11 @@ def parse_skill_file(path: Path) -> Skill:
         body=body,
         source_path=path,
         backend=backend,
+        license=license_str,
+        compatibility=compatibility,
+        requires=requires,
+        install=install,
+        sandbox=sandbox,
     )
     # Compile triggers eagerly so a malformed trigger surfaces at load
     # time, not on the first utterance.
@@ -254,13 +405,25 @@ def builtin_skills_dir() -> Path:
 
 
 def user_skills_dir() -> Path:
-    """Directory where the user puts custom skills. Default location;
-    can be overridden via LOCALAI_SKILLS_DIR env var (useful when keeping
-    skills in an Obsidian vault instead of ~/.config)."""
+    """Primary user skills directory (spec location). Per Agent Skills
+    spec §4, host runtimes choose `~/.<host>/skills/`; localai's slot is
+    `~/.localai/skills/`. Override with LOCALAI_SKILLS_DIR (useful when
+    keeping skills in an Obsidian vault)."""
     import os
     override = os.environ.get("LOCALAI_SKILLS_DIR")
     if override:
         return Path(override).expanduser()
+    return Path("~/.localai/skills").expanduser()
+
+
+def legacy_user_skills_dir() -> Path:
+    """Pre-spec user skills location (`~/.config/localai/skills/`). Still
+    scanned for backward compat; remove once users migrate. Returns the
+    same path as user_skills_dir() if LOCALAI_SKILLS_DIR is overridden
+    (no second location to scan)."""
+    import os
+    if os.environ.get("LOCALAI_SKILLS_DIR"):
+        return user_skills_dir()
     return Path("~/.config/localai/skills").expanduser()
 
 
@@ -284,13 +447,19 @@ class SkillRegistry:
         user_dir: Path | None = None,
         watch: bool = True,
         poll_s: float = 2.0,
+        legacy_user_dir: Path | None = None,
     ) -> None:
         self._builtin_dir = builtin_dir if builtin_dir is not None else builtin_skills_dir()
         self._user_dir = user_dir if user_dir is not None else user_skills_dir()
+        # Pre-spec location, still scanned for backward compat. None or
+        # equal-to-user_dir means "no second location to scan".
+        legacy = legacy_user_dir if legacy_user_dir is not None else legacy_user_skills_dir()
+        self._legacy_user_dir = legacy if legacy != self._user_dir else None
         self._poll_s = poll_s
         self._lock = threading.RLock()
         self._skills: dict[str, Skill] = {}
-        # Sorted list for greedy matching: (compiled_pattern, skill).
+        # Sorted list for greedy matching: (compiled_pattern, skill). Only
+        # active skills (inactive_reason is None) appear here.
         self._compiled: list[tuple[re.Pattern[str], Skill]] = []
         # mtime+size snapshot per file path — cheap change detection.
         self._file_states: dict[Path, tuple[float, int]] = {}
@@ -326,32 +495,61 @@ class SkillRegistry:
     # ── internals ────────────────────────────────────────────────────────
 
     def _scan_files(self) -> dict[Path, tuple[float, int]]:
-        """Snapshot of (mtime, size) for every *.md in tracked dirs. Used
-        both for change detection and to drive the reload pass."""
+        """Snapshot of (mtime, size) for every skill file in tracked dirs.
+        Discovers two layouts:
+          - Spec: `<dir>/<name>/SKILL.md` (Agent Skills standard)
+          - Legacy: `<dir>/<name>.md` (flat, pre-spec)
+        Used both for change detection and to drive the reload pass."""
         out: dict[Path, tuple[float, int]] = {}
-        for d in (self._builtin_dir, self._user_dir):
+        dirs = [self._builtin_dir, self._user_dir]
+        if self._legacy_user_dir is not None:
+            dirs.append(self._legacy_user_dir)
+        for d in dirs:
             if not d.exists():
                 continue
-            for p in d.glob("*.md"):
+            # Spec layout: <dir>/<name>/SKILL.md
+            for p in d.glob("*/SKILL.md"):
                 try:
+                    st = p.stat()
+                    out[p] = (st.st_mtime, st.st_size)
+                except OSError:
+                    continue
+            # Legacy flat layout: <dir>/<name>.md
+            for p in d.glob("*.md"):
+                # Skip top-level README.md / NOTES.md / etc. that aren't skills.
+                # A real skill file starts with YAML frontmatter on line 1.
+                try:
+                    with p.open("r", encoding="utf-8") as f:
+                        first = f.readline().strip()
+                    if first != "---":
+                        continue
                     st = p.stat()
                     out[p] = (st.st_mtime, st.st_size)
                 except OSError:
                     continue
         return out
 
+    def _dir_rank(self, p: Path) -> int:
+        """Lower rank = loaded first = lower override priority. Spec user
+        dir overrides legacy user dir; both override built-ins."""
+        if p.is_relative_to(self._builtin_dir):
+            return 0
+        if self._legacy_user_dir is not None and p.is_relative_to(self._legacy_user_dir):
+            return 1
+        if p.is_relative_to(self._user_dir):
+            return 2
+        return 3  # unexpected; rank below user but above nothing
+
     def _reload(self) -> None:
-        """Re-scan both directories and rebuild the skill table from
-        scratch. Built-ins load first; user skills overlay (overriding
-        built-ins by `name`). Greedy ordering is enforced on the compiled
-        list so longer trigger phrases match before shorter ones."""
+        """Re-scan all directories and rebuild the skill table from
+        scratch. Load order (low priority → high): built-ins, legacy user
+        dir, spec user dir. Later loads override earlier by `name`.
+        Greedy ordering is enforced on the compiled list so longer trigger
+        phrases match before shorter ones."""
         new_state = self._scan_files()
-        # Sort: built-ins before user (by directory), within each by file
-        # name. This deterministic order is what enables user-override-by-
-        # name semantics.
         ordered_paths = sorted(
             new_state.keys(),
-            key=lambda p: (0 if p.is_relative_to(self._builtin_dir) else 1, p.name),
+            key=lambda p: (self._dir_rank(p), p.name),
         )
         new_skills: dict[str, Skill] = {}
         errors: list[str] = []
@@ -359,7 +557,7 @@ class SkillRegistry:
             try:
                 skill = parse_skill_file(p)
             except Exception as exc:
-                errors.append(f"{p.name}: {exc}")
+                errors.append(f"{p.parent.name}/{p.name}: {exc}")
                 continue
             if skill.name in new_skills and skill.source_path != new_skills[skill.name].source_path:
                 _log(f"override {skill.name}: {new_skills[skill.name].source_path} → {p}")
@@ -370,9 +568,12 @@ class SkillRegistry:
 
         # Greedy compile order: longer trigger phrases first so
         # "zanotuj że" wins over plain "zanotuj" if both exist as separate
-        # skills (or in the same skill).
+        # skills. Inactive skills (deps missing, etc.) are excluded from
+        # the match table so they never fire.
         compiled: list[tuple[re.Pattern[str], Skill, int]] = []
         for skill in new_skills.values():
+            if not skill.is_active:
+                continue
             for trigger, pattern in zip(skill.triggers, skill.compiled_triggers):
                 compiled.append((pattern, skill, len(trigger)))
         compiled.sort(key=lambda x: -x[2])  # longest first
@@ -383,11 +584,15 @@ class SkillRegistry:
             self._compiled = new_compiled
             self._file_states = new_state
 
+        active = [n for n, s in new_skills.items() if s.is_active]
+        inactive = [(n, s.inactive_reason) for n, s in new_skills.items() if not s.is_active]
         _log(
-            f"loaded {len(new_skills)} skills "
-            f"({sum(len(s.triggers) for s in new_skills.values())} triggers): "
-            + ", ".join(sorted(new_skills.keys()))
+            f"loaded {len(active)} active skills "
+            f"({sum(len(s.triggers) for s in new_skills.values() if s.is_active)} triggers): "
+            + ", ".join(sorted(active))
         )
+        for name, reason in inactive:
+            _log(f"inactive: {name} ({reason})")
         for err in errors:
             _log(f"parse error: {err}")
 

@@ -1,30 +1,33 @@
 ---
 name: reply
-description: Pisze draft odpowiedzi na wiadomość ze schowka — z tonem dostosowanym do aplikacji na pierwszym planie (Mail = formalny, Slack/Messages = casual). Głos określa intencję (zgoda, odmowa, propozycja terminu). NIE używaj jeśli pasuje translate, rephrase, fix_grammar, summarize_clipboard, ask, voice_note ani dictation.
-backend: haiku
-triggers:
-  - "odpowiedz"
-  - "odpowiedz na to"
-  - "odpisz"
-  - "odpisz na to"
-  - "napisz odpowiedź"
-  - "napisz odpowiedz"
-  - "draft reply"
-  - "reply to this"
-  - "write a reply"
-capture:
-  silence_s: 1.5
-  max_s: 12.0
-dispatch:
-  kind: llm
-  inputs: [transcript, clipboard, frontmost]
-  output: clipboard+notification
-permissions:
-  - llm.complete
-  - clipboard.read
-  - clipboard.write
-  - frontmost.read
-  - notify
+description: Drafts a reply to the message currently in the clipboard, with tone adapted to the frontmost app (Mail = formal, Slack/Messages/iMessage = casual, LinkedIn = semi-formal). Voice command states the intent (agreement, refusal, propose a time). Use when the user says "odpowiedz", "odpisz", "napisz odpowiedź", "draft reply", "reply to this", or "write a reply". Do NOT use if `translate`, `rephrase`, `fix-grammar`, `summarize-clipboard`, `ask`, `voice-note`, or `dictation` fits better.
+license: MIT
+metadata:
+  localai:
+    backend: haiku
+    triggers:
+      - "odpowiedz"
+      - "odpowiedz na to"
+      - "odpisz"
+      - "odpisz na to"
+      - "napisz odpowiedź"
+      - "napisz odpowiedz"
+      - "draft reply"
+      - "reply to this"
+      - "write a reply"
+    capture:
+      silence_s: 1.5
+      max_s: 12.0
+    dispatch:
+      kind: llm
+      inputs: [transcript, clipboard, frontmost]
+      output: clipboard+notification
+    permissions:
+      - llm.complete
+      - clipboard.read
+      - clipboard.write
+      - frontmost.read
+      - notify
 ---
 Tworzysz draft odpowiedzi na wiadomość ze schowka. Zwracasz **wyłącznie** sam tekst odpowiedzi — bez wstępu, bez „Oto draft:", bez cudzysłowów.
 

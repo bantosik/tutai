@@ -2,7 +2,7 @@
 LocalAI skill prompts.
 
 Goal: decide whether Haiku is a viable cloud backend for user-facing
-skills (translate, rephrase, summarize, fix_grammar, explain_error, ask,
+skills (translate, rephrase, summarize, fix-grammar, explain-error, ask,
 reply) before wiring it into the dispatcher. We send identical prompts
 to both backends and report:
 
@@ -89,7 +89,7 @@ CASES: list[dict[str, Any]] = [
     },
     {
         "id": "fix_grammar_pl",
-        "skill": "fix_grammar",
+        "skill": "fix-grammar",
         "transcript": "",
         "clipboard": "ja wczoraj poszedłem do sklep i kupić chleba ale niemiałem pieniędzy",
         "checks": {
@@ -100,7 +100,7 @@ CASES: list[dict[str, Any]] = [
     },
     {
         "id": "summarize_article",
-        "skill": "summarize_clipboard",
+        "skill": "summarize-clipboard",
         "transcript": "podsumuj to",
         "clipboard": (
             "Apple ogłosiło dziś nową wersję chipa M5, opartą na 2-nanometrowym procesie "
@@ -121,7 +121,7 @@ CASES: list[dict[str, Any]] = [
     },
     {
         "id": "explain_error_python",
-        "skill": "explain_error",
+        "skill": "explain-error",
         "transcript": "",
         "clipboard": (
             'Traceback (most recent call last):\n'
@@ -238,7 +238,7 @@ Reguły:
 - Zachowaj język oryginału (polski → polski, angielski → angielski).
 - Nie dodawaj wstępu ani komentarza. Zwróć **wyłącznie** przepisaną wersję.
 """,
-    "fix_grammar": """Poprawiasz gramatykę i ortografię tekstu, **zachowując** styl, ton i intencję
+    "fix-grammar": """Poprawiasz gramatykę i ortografię tekstu, **zachowując** styl, ton i intencję
 autora. Nie przepisujesz, nie skracasz, nie zmieniasz znaczenia.
 
 TEKST DO POPRAWIENIA:
@@ -253,7 +253,7 @@ Reguły:
 - Jeśli tekst jest poprawny — zwróć go bez zmian.
 - Zwróć **wyłącznie** poprawiony tekst, bez listy zmian, bez komentarza.
 """,
-    "summarize_clipboard": """Streszczasz tekst ze schowka.
+    "summarize-clipboard": """Streszczasz tekst ze schowka.
 
 GŁOS: {transcript}
 
@@ -267,7 +267,7 @@ Reguły:
 - Jeśli SCHOWEK jest pusty albo bardzo krótki, odpowiedz „Schowek pusty albo za krótki do streszczenia."
 - Zwróć **wyłącznie** streszczenie.
 """,
-    "explain_error": """Diagnozujesz błąd / stack trace / log linijki ze schowka.
+    "explain-error": """Diagnozujesz błąd / stack trace / log linijki ze schowka.
 
 ZAWARTOŚĆ SCHOWKA:
 {clipboard}

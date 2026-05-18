@@ -1,27 +1,30 @@
 ---
-name: key_points
-description: Wyciąga 5-9 punktów kluczowych z dłuższego tekstu w schowku — najważniejsze tezy, liczby, decyzje, ustalenia. Inaczej niż summarize_clipboard (które robi 3-5 zdań ciągłej prozy), key_points zwraca uporządkowaną listę bulletów do skanowania. NIE używaj jeśli tekst jest krótki (≤5 zdań) — wtedy lepsze summarize_clipboard. NIE używaj jeśli pasuje rephrase, fix_grammar, ask, translate, reply, voice_note ani dictation.
-backend: haiku
-triggers:
-  - "kluczowe punkty"
-  - "punkty kluczowe"
-  - "wyciągnij punkty"
-  - "extract key points"
-  - "najważniejsze rzeczy"
-  - "key takeaways"
-  - "takeaways"
-capture:
-  silence_s: 1.5
-  max_s: 8.0
-dispatch:
-  kind: llm
-  inputs: [transcript, clipboard]
-  output: clipboard+notification
-permissions:
-  - llm.complete
-  - clipboard.read
-  - clipboard.write
-  - notify
+name: key-points
+description: Extracts 5-9 key points from longer clipboard text — main theses, numbers, decisions, and findings — as a Markdown bullet list for quick scanning. Use when the user says "kluczowe punkty", "punkty kluczowe", "wyciągnij punkty", "extract key points", "najważniejsze rzeczy", "key takeaways", or "takeaways". For prose summaries instead of bullets, use `summarize-clipboard`. Do NOT use on short text (≤5 sentences) — `summarize-clipboard` is better. Do NOT use if `rephrase`, `fix-grammar`, `ask`, `translate`, `reply`, `voice-note`, or `dictation` fits better.
+license: MIT
+metadata:
+  localai:
+    backend: haiku
+    triggers:
+      - "kluczowe punkty"
+      - "punkty kluczowe"
+      - "wyciągnij punkty"
+      - "extract key points"
+      - "najważniejsze rzeczy"
+      - "key takeaways"
+      - "takeaways"
+    capture:
+      silence_s: 1.5
+      max_s: 8.0
+    dispatch:
+      kind: llm
+      inputs: [transcript, clipboard]
+      output: clipboard+notification
+    permissions:
+      - llm.complete
+      - clipboard.read
+      - clipboard.write
+      - notify
 ---
 Wyciągasz **kluczowe punkty** z tekstu — listę najważniejszych tez, faktów, liczb, decyzji i ustaleń.
 
@@ -50,13 +53,13 @@ Reguły formy:
 - Język = język tekstu (PL → PL, EN → EN).
 
 Czego NIE robić:
-- Nie streszczaj prozą — to robota dla `summarize_clipboard`.
+- Nie streszczaj prozą — to robota dla `summarize-clipboard`.
 - Nie dodawaj wstępu („Oto kluczowe punkty:") ani podsumowania na końcu.
 - Nie powtarzaj. Jeśli dwa twierdzenia z tekstu mówią to samo — jeden punkt.
 - Nie filozofuj. Trzymaj się treści wejścia, nie dodawaj własnych komentarzy.
 
 Edge cases:
 - Jeśli SCHOWEK jest pusty → zwróć dokładnie: „Schowek pusty — skopiuj tekst i powtórz."
-- Jeśli tekst ma ≤3 zdania → zwróć dokładnie: „Tekst za krótki na key_points — użyj `streszczenie` albo skopiuj dłuższy fragment."
+- Jeśli tekst ma ≤3 zdania → zwróć dokładnie: „Tekst za krótki na key-points — użyj `streszczenie` albo skopiuj dłuższy fragment."
 
 Zwróć **wyłącznie** listę punktów.

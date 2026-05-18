@@ -1,32 +1,35 @@
 ---
-name: name_concept
-description: Identyfikuje ustaloną nazwę pojęcia / efektu / wzorca z opisu użytkownika ("jak się nazywa to coś co X"). Inverse `ask` — tu użytkownik OPISUJE własność, dostaje NAZWĘ pojęcia + definicję. Świetne gdy słowo jest „na końcu języka" lub gdy użytkownik widzi wzorzec ale nie zna ustalonego terminu. NIE używaj jeśli pasuje ask (gdzie pojęcie jest już znane z nazwy), translate, rephrase, fix_grammar, summarize_clipboard, reply, voice_note ani dictation.
-backend: haiku
-triggers:
-  - "jak się nazywa to"
-  - "jak to się nazywa"
-  - "jak nazwać"
-  - "jak się nazywa coś"
-  - "jak to się nazywało"
-  - "jest takie pojęcie"
-  - "jest takie słowo"
-  - "znajdź nazwę"
-  - "what's the term for"
-  - "what's the name for"
-  - "what do you call"
-  - "is there a term for"
-capture:
-  silence_s: 1.5
-  max_s: 12.0
-dispatch:
-  kind: llm
-  inputs: [transcript, clipboard]
-  output: clipboard+notification
-permissions:
-  - llm.complete
-  - clipboard.read
-  - clipboard.write
-  - notify
+name: name-concept
+description: Identifies the established name of a concept, effect, or pattern from the user's description (inverse of `ask` — user describes a property, gets back the canonical term plus definition). Great when a word is on the tip of the tongue or the user sees a pattern but doesn't know its established name. Use when the user says "jak się nazywa to", "jak to się nazywa", "jak nazwać", "jest takie pojęcie", "znajdź nazwę", "what's the term for", "what's the name for", "what do you call", or "is there a term for". Do NOT use if `ask`, `translate`, `rephrase`, `fix-grammar`, `summarize-clipboard`, `reply`, `voice-note`, or `dictation` fits better.
+license: MIT
+metadata:
+  localai:
+    backend: haiku
+    triggers:
+      - "jak się nazywa to"
+      - "jak to się nazywa"
+      - "jak nazwać"
+      - "jak się nazywa coś"
+      - "jak to się nazywało"
+      - "jest takie pojęcie"
+      - "jest takie słowo"
+      - "znajdź nazwę"
+      - "what's the term for"
+      - "what's the name for"
+      - "what do you call"
+      - "is there a term for"
+    capture:
+      silence_s: 1.5
+      max_s: 12.0
+    dispatch:
+      kind: llm
+      inputs: [transcript, clipboard]
+      output: clipboard+notification
+    permissions:
+      - llm.complete
+      - clipboard.read
+      - clipboard.write
+      - notify
 ---
 Użytkownik OPISAŁ pojęcie / efekt / wzorzec / zjawisko, ale nie zna jego ustalonej nazwy. Twoje zadanie: zidentyfikować termin i zwrócić go z krótką definicją.
 

@@ -1,26 +1,29 @@
 ---
 name: steelman
-description: Tworzy steelman — najmocniejszą możliwą wersję argumentu ze schowka (lub z głosu, jeśli schowek pusty). Wzmacnia tezę, dodaje najlepsze uzasadnienia, usuwa retoryczne słabości — zachowując oryginalną intencję autora. NIE używaj jeśli pasuje rephrase, summarize_clipboard, fix_grammar, ask, translate, reply, voice_note ani dictation.
-backend: haiku
-triggers:
-  - "zrób steelman"
-  - "steelman"
-  - "wzmocnij argument"
-  - "wzmocnij ten argument"
-  - "najmocniejsza wersja"
-  - "strongest version"
-capture:
-  silence_s: 1.5
-  max_s: 8.0
-dispatch:
-  kind: llm
-  inputs: [transcript, clipboard]
-  output: clipboard+notification
-permissions:
-  - llm.complete
-  - clipboard.read
-  - clipboard.write
-  - notify
+description: Builds a steelman — the strongest possible version of an argument from the clipboard (or voice if clipboard is empty). Strengthens the thesis, adds the best justifications, strips rhetorical weaknesses, stays fully partisan to the original position. Use when the user says "zrób steelman", "steelman", "wzmocnij argument", "najmocniejsza wersja", or "strongest version". Do NOT use if `rephrase`, `summarize-clipboard`, `fix-grammar`, `ask`, `translate`, `reply`, `voice-note`, or `dictation` fits better.
+license: MIT
+metadata:
+  localai:
+    backend: haiku
+    triggers:
+      - "zrób steelman"
+      - "steelman"
+      - "wzmocnij argument"
+      - "wzmocnij ten argument"
+      - "najmocniejsza wersja"
+      - "strongest version"
+    capture:
+      silence_s: 1.5
+      max_s: 8.0
+    dispatch:
+      kind: llm
+      inputs: [transcript, clipboard]
+      output: clipboard+notification
+    permissions:
+      - llm.complete
+      - clipboard.read
+      - clipboard.write
+      - notify
 ---
 Tworzysz **steelman** — najmocniejszą możliwą wersję argumentu, taką jaką sformułowałby jego najmądrzejszy zwolennik działający w dobrej wierze.
 
@@ -32,7 +35,7 @@ SCHOWEK:
 {clipboard}
 
 Czym steelman NIE jest:
-- NIE jest streszczeniem ani parafrazą (tę robi `summarize_clipboard` / `rephrase`).
+- NIE jest streszczeniem ani parafrazą (tę robi `summarize-clipboard` / `rephrase`).
 - NIE jest neutralizacją tezy ani „wyważeniem" obu stron — steelman pozostaje w pełni stronniczy na rzecz oryginalnej tezy.
 - NIE dodaje zastrzeżeń typu „ale z drugiej strony" / „warto pamiętać że". Kontrargumenty robi `devil`.
 

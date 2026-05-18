@@ -34,9 +34,9 @@ import numpy as np
 #      decide before finalize (dictation — long-form transcribe to clipboard,
 #      mid-flight profile switch is the whole reason it works).
 #
-# Everything else (translate, rephrase, summarize_clipboard, fix_grammar,
-# explain_error, voice_note, future skills) goes through the gemma `choice`
-# classifier post-STT. Adding a new skill = one markdown file, no regex.
+# Everything else (translate, rephrase, summarize-clipboard, fix-grammar,
+# explain-error, voice-note, future skills) goes through the gemma `choice`
+# classifier post-STT. Adding a new skill = one SKILL.md, no regex.
 
 _OPEN_APP_RE = re.compile(
     r"""^\s*
@@ -312,7 +312,7 @@ class Pipeline:
 
         Any skill whose `triggers:` match wins here: dictation gets
         lenient capture (silence 4s, max 180s) so the user can pause
-        while dictating; voice_note gets the same so "zanotuj że…"
+        while dictating; voice-note gets the same so "zanotuj że…"
         survives think-pauses; future long-form skills inherit this
         for free by declaring their triggers + capture profile.
 
