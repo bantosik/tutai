@@ -2,7 +2,11 @@
 name: dictation
 description: Transkrybuje dłuższą wypowiedź do systemowego schowka.
 triggers:
-  - "dyktuj*"
+  - "dykt*"
+  - "dukt*"
+  - "dikt*"
+  - "dekt*"
+  - "tykt*"
   - "dictat*"
   - "start dictation"
 capture:
@@ -21,5 +25,10 @@ w pipeline — czysta transkrypcja-do-schowka, idealne pod paste do
 maila / Slacka / Obsidiana.
 
 Wildcards w triggerach (`*` na końcu wyrazu rozszerza się do `\w*`):
-- `dyktuj*` → dyktuj, dyktuję, dyktuje, dyktować, dyktowanie
+- `dykt*` → dyktuj, dyktuję, dyktować, dyktowanie
 - `dictat*` → dictate, dictation
+
+Warianty `dukt*`/`dikt*`/`dekt*`/`tykt*` pokrywają znane mishearings
+Whisper na krótkim (~2 s) audio prefixie — kolejność spółgłosek `kt`
+zostaje, mylą się tylko D↔T i samogłoska. Zaobserwowane w realnym
+audio użytkownika (2026-05).

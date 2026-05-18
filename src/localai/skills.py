@@ -22,11 +22,13 @@ A skill is a markdown file with YAML frontmatter:
     (body — documentation/prompt template, currently informational only)
 
 Triggers are literal phrases. `*` at the end of a whitespace-separated word
-expands to `\\w*` (so `dyktuj*` matches dyktuj, dyktuję, dyktuje, dyktować,
-dyktowanie). Compilation also tolerates leading whitespace, trailing
-connectors (comma/colon/dash), and an optional Polish "że" / English "that"
-right after the trigger phrase — so `"zanotuj"` matches both `zanotuj X`
-and `zanotuj że X`, with the prefix-stripper removing the connector word.
+expands to `\\w*` (so `dyktuj*` matches dyktuj, dyktuję, dyktuje). Compilation
+also tolerates leading whitespace, one short (≤5 char) hallucinated word
+before the phrase (Whisper LM-bias prepends "Pies"/"To"/etc. on quiet
+preroll), trailing connectors (comma/colon/dash), and an optional Polish
+"że" / English "that" right after the trigger phrase — so `"zanotuj"`
+matches `zanotuj X`, `zanotuj że X`, and `To zanotuj X`, with the
+prefix-stripper removing everything up to the body.
 
 Built-in skills ship in `localai/skills_builtin/*.md`. User skills live in
 `~/.config/localai/skills/*.md` and override built-ins by `name`. The
@@ -151,6 +153,11 @@ def _compile_trigger(phrase: str) -> re.Pattern[str]:
 
     Rules:
       - Leading whitespace tolerated.
+      - One short (≤5 char) hallucinated word may precede the phrase —
+        Whisper's LM-bias inserts plausible filler ("Pies"/"Tak"/"To")
+        before the real command when prefix audio starts with quiet
+        preroll. The 5-char cap keeps real command verbs ("Otwórz",
+        "Uruchom") from being swallowed.
       - Each whitespace-separated word is escaped, except a trailing `*`
         which expands to `\\w*` (matches the rest of an inflected stem).
       - After the matched phrase: word boundary + optional connectors
@@ -169,7 +176,7 @@ def _compile_trigger(phrase: str) -> re.Pattern[str]:
         else:
             escaped_parts.append(re.escape(p))
     body = r"\s+".join(escaped_parts)
-    pattern = rf"^\s*{body}\b[\s,:.\-]*(?:że\s+|that\s+)?"
+    pattern = rf"^\s*(?:\w{{1,5}}\s+)?{body}\b[\s,:.\-]*(?:że\s+|that\s+)?"
     return re.compile(pattern, re.IGNORECASE)
 
 

@@ -70,32 +70,6 @@ def _open_app_shortcut(text: str) -> dict | None:
     }
 
 
-# Dictation shortcut — runs in prefix-STT phase (mid-flight) so we can
-# switch to lenient capture profile before silence detection truncates
-# the user's long-form speech.
-#
-# The regex tolerates common Whisper mishears on short (~2s) audio:
-#   - dykt*  → "dyktuj", "dyktuje", "dyktować", "dyktowanie"
-#   - dukt*  → "Duktuj" (real-world miss observed on user audio)
-#   - dikt*  → "Diktuj" / "Diktor" (similar mishear class)
-#   - dekt*  → "dektuj" (further mishear class — vowel slot widened to [yiue])
-#   - tykt*  → "Tyktuj" / "Tyktować" (D→T mishear, both are stops, observed)
-# Plus a single short (≤5 char) leading hallucinated word — Whisper's LM-bias
-# inserts plausible Polish words like "Pies"/"Tak"/"To" before the actual
-# trigger when the prefix audio starts with quiet preroll. The 5-char cap
-# keeps real command verbs like "Otwórz" out so "Otwórz dyktafon" doesn't
-# false-trigger as dictation. Plus EN: dictate, dictation, "start dictation".
-# Tolerance is essentially free (sub-microsecond regex) and a missed match
-# means the user waits 30s for the default-profile timeout — a much worse
-# failure mode than a rare false positive (which the LLM dispatch downstream
-# gracefully handles).
-_DICTATION_RE = re.compile(
-    r"^\s*(?:\w{1,5}\s+)?"
-    r"(?:[dt][yiue]kt\w*|dictat\w*|start\s+dictation)"
-    r"\b[\s,:.\-]*",
-    re.IGNORECASE,
-)
-
 from localai import client
 from localai.client import get_server_url
 from localai.config import AppConfig, ModelConfig
@@ -331,37 +305,35 @@ class Pipeline:
             return ""
 
     def match_trigger(self, prefix_text: str) -> TriggerMatch | None:
-        """Mid-flight micro-optimization for dictation. Sub-millisecond
-        regex check on the prefix-STT result; matches `dyktu*` / `dictat*` /
-        `start dictation`. On hit: switch capture to lenient profile
-        (silence 4s, max 180s) so long-form speech with mid-utterance
-        pauses doesn't get truncated by the default silence detector.
+        """Mid-flight regex match against every loaded skill's triggers.
+        Sub-millisecond check on the prefix-STT result — runs while audio
+        is still being captured, so a hit can swap the capture profile
+        before the default silence detector truncates long-form speech.
 
-        Every other skill goes through the gemma `choice` classifier in
-        `_classify_intent_with_path` after full STT — natural-language
-        match, no regex tuning per skill, scales with skill count.
+        Any skill whose `triggers:` match wins here: dictation gets
+        lenient capture (silence 4s, max 180s) so the user can pause
+        while dictating; voice_note gets the same so "zanotuj że…"
+        survives think-pauses; future long-form skills inherit this
+        for free by declaring their triggers + capture profile.
 
-        Returns None for anything that's not dictation. The caller
-        (WakeListener) keeps the default profile and proceeds normally;
-        post-STT classification will handle the actual skill dispatch.
+        Skills with no trigger match still get classified post-STT by
+        the gemma `choice` classifier — semantic match, no regex needed.
+        Returns None when nothing matches; the caller (WakeListener)
+        keeps the default profile and lets post-STT classification take
+        over.
         """
-        m = _DICTATION_RE.match(prefix_text)
-        if m is None:
+        match = self._skills.match(prefix_text)
+        if match is None:
             return None
-        skill = self._skills.get("dictation")
-        if skill is None:
-            # Registry doesn't have dictation loaded — bail rather than
-            # synthesize a fake skill. Falls through to gemma post-STT,
-            # which will return "none" and legacy intent will handle.
-            return None
+        skill = match.skill
         return TriggerMatch(
             profile=skill.capture,
             payload={
                 "skill_name": skill.name,
                 "dispatch": dict(skill.dispatch),
                 "permissions": list(skill.permissions),
-                "pattern": _DICTATION_RE,
-                "prefix_match": m.group(0),
+                "pattern": match.pattern,
+                "prefix_match": match.prefix_match,
                 "body": skill.body,
                 "backend": skill.backend,
             },
