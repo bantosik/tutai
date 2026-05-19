@@ -1079,9 +1079,13 @@ async def skills_classify(req: SkillClassifyRequest) -> dict[str, Any]:
         return {"name": "none", "reason": "fast model not configured"}
 
     skill_objs = [m.skills.get(n) for n in m.skills.names()]
-    skills = [s for s in skill_objs if s is not None]
+    # Skip inactive skills (deps missing per `requires:`) — showing them
+    # to gemma would let it route to a skill that immediately fails at
+    # dispatch with "bin not found". The user sees the dep error once at
+    # load time; the classifier doesn't repeat it.
+    skills = [s for s in skill_objs if s is not None and s.is_active]
     if not skills:
-        return {"name": "none", "reason": "no skills loaded"}
+        return {"name": "none", "reason": "no active skills loaded"}
 
     # System prompt — describe each skill so gemma understands what each
     # name means. Triggers are included as concrete examples but the
@@ -1144,7 +1148,9 @@ def list_skills() -> dict[str, Any]:
     """Enumerate the skill registry — used by the annotator dropdown to
     let users mark which skill *should* have triggered when they're
     fixing a row. Reflects whatever's currently loaded (built-ins + user
-    overrides), updates with the watcher's hot reload."""
+    overrides), updates with the watcher's hot reload. Inactive skills
+    (deps missing per `requires:`) are returned but flagged so the UI
+    can show why they won't fire."""
     m = _models_or_500()
     if m.skills is None:
         return {"skills": []}
@@ -1159,6 +1165,10 @@ def list_skills() -> dict[str, Any]:
             "triggers": list(skill.triggers),
             "dispatch_kind": skill.kind,
             "permissions": list(skill.permissions),
+            "license": skill.license,
+            "compatibility": skill.compatibility,
+            "active": skill.is_active,
+            "inactive_reason": skill.inactive_reason,
         })
     return {"skills": out}
 

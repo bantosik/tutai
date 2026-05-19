@@ -93,6 +93,11 @@ _DISPATCH_PERMISSIONS: dict[str, frozenset[str]] = {
     "note": frozenset({"notes.create", "notify"}),
     "dictation": frozenset({"clipboard.write", "notify"}),
     "llm": frozenset({"llm.complete"}),  # base; required_permissions() adds more
+    # Spec §5.3 execution surfaces. shell/python skills declare what they
+    # touch in their dispatch.command/script; the harness validates the
+    # listed permissions against the sandbox config (Phase 3) at load time.
+    "shell": frozenset({"shell.exec"}),
+    "python": frozenset({"shell.exec"}),
 }
 
 
@@ -565,6 +570,10 @@ class SkillRegistry:
             missing = skill.missing_permissions()
             if missing:
                 _log(f"warning: skill {skill.name!r} missing permissions: {sorted(missing)}")
+            # Phase 2: resolve declared requires (bins on PATH, env vars).
+            # Marks the skill inactive if anything is missing AND surfaces
+            # the user-runnable install command from `install:` if present.
+            _resolve_requires(skill)
 
         # Greedy compile order: longer trigger phrases first so
         # "zanotuj że" wins over plain "zanotuj" if both exist as separate
@@ -608,3 +617,91 @@ class SkillRegistry:
                     self._reload()
             except Exception:
                 logger.exception("skill watcher tick failed")
+
+
+# ─── Phase 2: dependency resolution (spec §5.4) ──────────────────────────
+
+
+def _format_install_hint(install_step: dict[str, Any]) -> str:
+    """Render an install step (uv/pipx/brew/apt/npm/pip/system) as a
+    shell command the user can copy-paste. Phase 2 policy: SHOW, don't
+    run. Auto-install is a deliberate non-feature for v1 — a 30-second
+    pip-install kicked off by a voice command with no feedback is a
+    worse failure mode than a one-time visible install prompt."""
+    kind = install_step.get("kind", "?")
+    isolated = bool(install_step.get("isolated", kind in {"uv", "pipx"}))
+    tool_dir = "${LOCALAI_TOOL_DIR:-$HOME/.localai/tools}"
+    pkg = install_step.get("package") or install_step.get("formula") or "?"
+    if kind == "uv":
+        if isolated:
+            return f"UV_TOOL_DIR={tool_dir} uv tool install {pkg}"
+        return f"uv tool install {pkg}"
+    if kind == "pipx":
+        return f"PIPX_HOME={tool_dir} PIPX_BIN_DIR={tool_dir}/bin pipx install {pkg}"
+    if kind == "pip":
+        return f"pip install --user {pkg}"
+    if kind == "brew":
+        return f"brew install {pkg}"
+    if kind == "apt":
+        return f"sudo apt-get install -y {pkg}"
+    if kind == "npm":
+        return f"npm install -g {pkg}"
+    if kind == "system":
+        return f"# install {pkg} via your system package manager"
+    return f"# unknown install kind: {kind} (package={pkg})"
+
+
+def _resolve_requires(skill: Skill) -> None:
+    """Check `requires` against the host: bins on PATH, env vars in the
+    environment. If anything is missing, set skill.inactive_reason and
+    log the first applicable `install:` step as a copy-paste hint.
+
+    Phase 2 policy: SHOW the install command, don't run it. The user
+    gets a clear "this skill needs <X>; run <command> to enable it"
+    message and chooses. No skill is silently installed under a voice
+    command.
+
+    Skills with empty `requires` are unaffected — this is the common
+    case for `kind: llm` skills (the LLM backend is a global dep
+    managed at the harness level, not per-skill).
+    """
+    import os
+    import shutil
+
+    req = skill.requires or {}
+    if not req:
+        return
+
+    missing_bins: list[str] = []
+    for binary in req.get("bins", []) or []:
+        # Spec §5.4.1: check the localai tool dir first (where isolated
+        # uv installs land), then fall back to system PATH.
+        tool_dir = os.environ.get("LOCALAI_TOOL_DIR", os.path.expanduser("~/.localai/tools"))
+        tool_bin = os.path.join(tool_dir, "bin", str(binary))
+        if os.path.isfile(tool_bin) and os.access(tool_bin, os.X_OK):
+            continue
+        if shutil.which(str(binary)) is None:
+            missing_bins.append(str(binary))
+
+    missing_env: list[str] = []
+    for var in req.get("env", []) or []:
+        if not os.environ.get(str(var)):
+            missing_env.append(str(var))
+
+    if not missing_bins and not missing_env:
+        return
+
+    parts: list[str] = []
+    if missing_bins:
+        parts.append(f"bins not found: {missing_bins}")
+    if missing_env:
+        parts.append(f"env vars unset: {missing_env}")
+    skill.inactive_reason = "; ".join(parts)
+
+    # Surface install hints for missing bins from the first applicable
+    # install step. The harness doesn't pick by OS yet — that's Phase 3.
+    if missing_bins and skill.install:
+        for step in skill.install:
+            hint = _format_install_hint(step)
+            _log(f"skill {skill.name!r} install hint: {hint}")
+            break  # one hint per skill is enough; user can read SKILL.md for alternatives

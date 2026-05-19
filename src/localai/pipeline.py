@@ -75,7 +75,7 @@ from localai.client import get_server_url
 from localai.config import AppConfig, ModelConfig
 from localai.datalog import DataLoggerProtocol, NullLogger
 from localai.llm import LLMInference
-from localai.skills import SkillRegistry
+from localai.skills import Skill, SkillRegistry
 from localai.stt import SpeechToText
 from localai.timing import Phases, measure
 from localai.wake_listener import TriggerMatch
@@ -257,6 +257,89 @@ def _speak_async(server_url: str, text: str) -> None:
     threading.Thread(target=_run, daemon=True, name="tts-speak").start()
 
 
+# ─── Skill-payload helpers ────────────────────────────────────────────────
+
+
+def _payload_from_skill(
+    skill: Skill,
+    pattern: re.Pattern[str] | None,
+    prefix_match: str,
+) -> dict:
+    """Build the TriggerMatch payload from a matched Skill. Both the
+    mid-flight early-detection path (`match_trigger`) and the post-STT
+    gemma-classified path (`_build_skill_intent`) funnel through here
+    so they hand the dispatcher the same shape — including the Phase 2
+    shell-class fields (`bundle_dir`, `sandbox`, `requires`)."""
+    return {
+        "skill_name": skill.name,
+        "dispatch": dict(skill.dispatch),
+        "permissions": list(skill.permissions),
+        "pattern": pattern,
+        "prefix_match": prefix_match,
+        "body": skill.body,
+        "backend": skill.backend,
+        # Phase 2 shell-class extras. Populated for every skill; only
+        # _handle_subprocess_skill reads them.
+        "bundle_dir": skill.bundle_dir,
+        "sandbox": dict(skill.sandbox),
+        "requires": dict(skill.requires),
+    }
+
+
+# Cheap URL extractor for `inputs: [url]` shell skills. Tries the
+# transcript first, then clipboard — picks the first http(s) hit.
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _substitute_template(template: str, context: dict[str, str], env: dict[str, str]) -> str:
+    """Substitute `{name}` placeholders from `context` and `${VAR}` /
+    `${VAR:-default}` placeholders from `env` (allowlisted). Substitution
+    is done in Python with no shell involvement — `${PWD}` is NOT expanded
+    by the shell, only by this function with the allowlisted env dict.
+
+    Unknown placeholders are left in place so a missing input shows up in
+    the subprocess's args rather than silently expanding to empty (which
+    can break URLs / file paths in surprising ways)."""
+    import os
+    out = template
+    for key, value in context.items():
+        out = out.replace("{" + key + "}", value)
+    # ${VAR:-default} → env[VAR] or default
+    out = re.sub(
+        r"\$\{(\w+):-([^}]*)\}",
+        lambda m: env.get(m.group(1), os.environ.get(m.group(1), m.group(2))),
+        out,
+    )
+    # ${VAR} → env[VAR] (allowlisted) or os.environ[VAR] as fallback
+    out = re.sub(
+        r"\$\{(\w+)\}",
+        lambda m: env.get(m.group(1), os.environ.get(m.group(1), m.group(0))),
+        out,
+    )
+    return out
+
+
+def _compose_sandbox_path() -> str:
+    """Build the PATH env var for kind:shell/python subprocesses per spec
+    §5.4.3. LOCALAI_TOOL_DIR/bin first (isolated installs win over user-
+    installed versions of the same tool), then minimal system paths.
+
+    For Phase 2 (no sandbox enforcement) we also append /opt/homebrew/bin
+    and /usr/local/bin so unstaged tools (brew installs, manual tools)
+    still resolve. Phase 3 will tighten this based on each skill's
+    declared install kinds."""
+    import os
+    tool_dir = os.environ.get("LOCALAI_TOOL_DIR", os.path.expanduser("~/.localai/tools"))
+    parts = [
+        f"{tool_dir}/bin",
+        "/opt/homebrew/bin",  # Apple Silicon brew
+        "/usr/local/bin",     # Intel brew / /usr/local
+        "/usr/bin",
+        "/bin",
+    ]
+    return ":".join(parts)
+
+
 # ─── Pipeline ─────────────────────────────────────────────────────────────
 
 
@@ -328,15 +411,7 @@ class Pipeline:
         skill = match.skill
         return TriggerMatch(
             profile=skill.capture,
-            payload={
-                "skill_name": skill.name,
-                "dispatch": dict(skill.dispatch),
-                "permissions": list(skill.permissions),
-                "pattern": match.pattern,
-                "prefix_match": match.prefix_match,
-                "body": skill.body,
-                "backend": skill.backend,
-            },
+            payload=_payload_from_skill(skill, match.pattern, match.prefix_match),
         )
 
     def load_models(self, on_status: StatusCallback | None = None) -> None:
@@ -630,6 +705,16 @@ class Pipeline:
                     # _handle_llm_skill routes the response to its declared
                     # output sinks (clipboard / notification / speak) and
                     # returns (status_for_log, spoke_flag).
+                elif kind in ("shell", "python"):
+                    result = self._handle_subprocess_skill(
+                        kind=kind,
+                        skill_name=skill_name,
+                        dispatch_spec=dispatch_spec,
+                        bundle_dir=payload.get("bundle_dir"),
+                        sandbox=payload.get("sandbox") or {},
+                        requires=payload.get("requires") or {},
+                        transcript_body=body,
+                    )
                 else:
                     raise RuntimeError(
                         f"skill {skill_name!r} declared unknown dispatch kind: {kind!r}"
@@ -656,6 +741,190 @@ class Pipeline:
             _play_sound_async(self.config.feedback.sound_done)
         if on_status:
             on_status(f"Done: {skill_name}")
+
+    def _handle_subprocess_skill(
+        self,
+        *,
+        kind: str,                  # "shell" or "python"
+        skill_name: str,
+        dispatch_spec: dict,
+        bundle_dir: Path | None,
+        sandbox: dict,
+        requires: dict,
+        transcript_body: str,
+    ) -> str:
+        """Execute a kind:shell or kind:python skill.
+
+        kind: shell  — runs `dispatch.command` after `{name}` substitution
+                       from declared `inputs` and `${VAR}` substitution from
+                       allowlisted env vars. Parsed with `shlex.split` and
+                       executed with `shell=False`.
+        kind: python — runs `dispatch.script` (relative to bundle/scripts/)
+                       via the harness's Python interpreter, with the same
+                       substitution applied to optional `dispatch.args`.
+
+        Phase 2 policy: **no sandbox enforcement**. Logs a [WARN] line and
+        a one-time UI notification so the user sees what's happening.
+        Phase 3 will refuse to run without a sandbox: block.
+
+        Returns a one-line status string for the dispatch log."""
+        from localai.cli_dispatch import _notify
+
+        if bundle_dir is None:
+            raise RuntimeError(
+                f"skill {skill_name!r} kind={kind!r} requires a bundle_dir "
+                "(set by SkillRegistry); legacy flat skills don't support "
+                "shell-class kinds — migrate to <name>/SKILL.md layout"
+            )
+
+        if not sandbox:
+            logger.warning(
+                "[WARN] skill %r kind=%s running UNSANDBOXED — sandbox "
+                "enforcement lands in Phase 3 (see docs/SKILL_MD_SPEC.md §5.5)",
+                skill_name, kind,
+            )
+            _notify(
+                f"LocalAI: {skill_name} (unsandboxed)",
+                "kind:shell/python skill ran without sandbox. Phase 3 will require sandbox config.",
+            )
+
+        # ── Build the inputs context (template substitution) ────────────
+        inputs_spec = list(dispatch_spec.get("inputs", []) or [])
+        context: dict[str, str] = {"transcript": transcript_body}
+        if "clipboard" in inputs_spec:
+            try:
+                cp = subprocess.run(
+                    ["pbpaste"], capture_output=True, text=True,
+                    timeout=2.0, check=False,
+                )
+                context["clipboard"] = cp.stdout or ""
+            except Exception:
+                logger.exception("pbpaste failed for skill %s", skill_name)
+                context["clipboard"] = ""
+        if "frontmost" in inputs_spec:
+            try:
+                fm = subprocess.run(
+                    ["osascript", "-e",
+                     'tell application "System Events" to get name of first '
+                     'application process whose frontmost is true'],
+                    capture_output=True, text=True, timeout=2.0, check=False,
+                )
+                context["frontmost"] = (fm.stdout or "").strip()
+            except Exception:
+                logger.exception("frontmost lookup failed for skill %s", skill_name)
+                context["frontmost"] = ""
+        if "url" in inputs_spec:
+            # Look in transcript first (the user said it), then clipboard.
+            url_match = _URL_RE.search(transcript_body)
+            if url_match is None and "clipboard" in context:
+                url_match = _URL_RE.search(context["clipboard"])
+            if url_match is None:
+                # Last-ditch: try clipboard even if not declared as input.
+                try:
+                    cp = subprocess.run(
+                        ["pbpaste"], capture_output=True, text=True,
+                        timeout=2.0, check=False,
+                    )
+                    url_match = _URL_RE.search(cp.stdout or "")
+                except Exception:
+                    url_match = None
+            if url_match is None:
+                _notify(
+                    f"LocalAI: {skill_name}",
+                    "No URL in voice or clipboard.",
+                )
+                return f"no URL provided for shell skill {skill_name!r}"
+            context["url"] = url_match.group(0).rstrip(".,;:!?\"')")
+
+        # ── Build the env passed to the subprocess (allowlist) ──────────
+        # Always-allowed: HOME (so ~ expansion works), PATH (we set it),
+        # and tool-dir / output-dir conventions. Anything in requires.env
+        # is forwarded if set in the harness env.
+        import os
+        subprocess_env = {
+            "HOME": os.environ.get("HOME", ""),
+            "PATH": _compose_sandbox_path(),
+            "LOCALAI_TOOL_DIR": os.environ.get(
+                "LOCALAI_TOOL_DIR", os.path.expanduser("~/.localai/tools")
+            ),
+        }
+        for env_var in (requires.get("env") or []):
+            val = os.environ.get(str(env_var))
+            if val:
+                subprocess_env[str(env_var)] = val
+        # Substitution dict for ${VAR} expansion in the command template.
+        env_for_template = dict(subprocess_env)
+        env_for_template["SKILL_NAME"] = skill_name
+
+        # ── Compose argv ────────────────────────────────────────────────
+        if kind == "shell":
+            command_template = dispatch_spec.get("command")
+            if not isinstance(command_template, str) or not command_template.strip():
+                raise RuntimeError(
+                    f"skill {skill_name!r} kind=shell missing dispatch.command (a template string)"
+                )
+            command_str = _substitute_template(command_template, context, env_for_template)
+            # shell=False with shlex.split: defeats the most common
+            # injection vectors (no command chaining, no env expansion
+            # by the shell). The template substitution already happened
+            # in Python with explicit context+env allowlists.
+            import shlex
+            argv = shlex.split(command_str)
+        else:
+            script_rel = dispatch_spec.get("script")
+            if not isinstance(script_rel, str) or not script_rel.strip():
+                raise RuntimeError(
+                    f"skill {skill_name!r} kind=python missing dispatch.script (relative path under scripts/)"
+                )
+            script_path = bundle_dir / "scripts" / script_rel
+            if not script_path.exists():
+                raise RuntimeError(
+                    f"skill {skill_name!r} script not found: {script_path}"
+                )
+            import sys
+            argv = [sys.executable, str(script_path)]
+            for arg_tpl in (dispatch_spec.get("args") or []):
+                argv.append(_substitute_template(str(arg_tpl), context, env_for_template))
+
+        # ── Execute ─────────────────────────────────────────────────────
+        timeout = float(sandbox.get("timeout_s", 60))
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=subprocess_env,
+                check=False,
+                # cwd is the bundle dir so relative paths in scripts/ resolve.
+                cwd=str(bundle_dir),
+            )
+        except subprocess.TimeoutExpired:
+            _notify(f"LocalAI: {skill_name}", f"timeout after {timeout:.0f}s")
+            return f"timeout after {timeout:.0f}s"
+
+        # ── Route output ────────────────────────────────────────────────
+        output_spec = str(dispatch_spec.get("output", "notification") or "notification")
+        stdout = (proc.stdout or "").strip()
+        stderr = (proc.stderr or "").strip()
+
+        if proc.returncode != 0:
+            msg = stderr or stdout or f"exit {proc.returncode}"
+            _notify(f"LocalAI: {skill_name} failed", msg[:200])
+            return f"exit {proc.returncode}: {msg[:80]}"
+
+        # Success: route stdout. Empty stdout is OK — many shell skills
+        # have side-effects (write files, send messages) with no body.
+        ui_text = stdout or "(no output)"
+        if "clipboard" in output_spec and stdout:
+            try:
+                subprocess.run(["pbcopy"], input=stdout, text=True, check=False)
+            except Exception:
+                logger.exception("pbcopy failed for skill %s", skill_name)
+        if "notification" in output_spec:
+            _notify(f"LocalAI: {skill_name}", ui_text[:200])
+
+        return f"ok ({len(stdout)} chars stdout)"
 
     def _handle_llm_skill(
         self,
@@ -873,15 +1142,7 @@ class Pipeline:
             "params": {},
             "skill_match": TriggerMatch(
                 profile=skill.capture,
-                payload={
-                    "skill_name": skill.name,
-                    "dispatch": dict(skill.dispatch),
-                    "permissions": list(skill.permissions),
-                    "pattern": pattern,
-                    "prefix_match": prefix_match,
-                    "body": skill.body,
-                    "backend": skill.backend,
-                },
+                payload=_payload_from_skill(skill, pattern, prefix_match),
             ),
         }
 
