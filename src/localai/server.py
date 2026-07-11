@@ -106,6 +106,19 @@ class _Models:
         except Exception:
             logger.exception("server-side SkillRegistry init failed")
             self.skills = None  # type: ignore[assignment]
+        # Prompt-register machine, shared with the menu app through
+        # ~/.local/share/localai/registers.json — RegisterFile reloads on
+        # external change before every access, so no watcher is needed
+        # here (the /registers UI polls /registers/state anyway). Drives
+        # the /registers web console.
+        from localai.registers import RegisterFile
+        self.registers = RegisterFile()
+        # %last for the web console — server-process-local by design
+        # (transient, same as the menu app's own %last; the two are
+        # intentionally separate: "the last result" belongs to the
+        # surface that produced it).
+        self.register_last = ""
+        self.register_lock = threading.Lock()
 
     def _stt_lock_for(self, key: tuple[str, str]) -> threading.Lock:
         with self._stt_dict_lock:
@@ -1363,6 +1376,140 @@ async def annotate_export() -> Response:
         content=body, media_type="application/x-ndjson",
         headers={"Content-Disposition": 'attachment; filename="training_pairs.jsonl"'},
     )
+
+
+# ─── /registers — prompt-register web console (docs/registers.md) ────────
+#
+# Same RegisterFile the menu app mutates by voice — both processes share
+# ~/.local/share/localai/registers.json and reload on external change.
+# Deterministic opcodes execute in microseconds; APL renders the code
+# register into a prompt and runs it through the server's default LLM
+# (same path as the /llm endpoint's default branch).
+
+
+def _reg_pbpaste() -> str:
+    import subprocess
+    cp = subprocess.run(
+        ["pbpaste"], capture_output=True, text=True, timeout=2.0, check=False,
+    )
+    return cp.stdout or ""
+
+
+def _reg_pbcopy(text: str) -> None:
+    import subprocess
+    subprocess.run(["pbcopy"], input=text, text=True, timeout=2.0, check=False)
+
+
+class RegisterExecRequest(BaseModel):
+    command: str
+
+
+@app.get("/registers")
+async def registers_page() -> Response:
+    from localai.registers_ui import REGISTERS_HTML
+    return Response(content=REGISTERS_HTML, media_type="text/html; charset=utf-8")
+
+
+@app.get("/registers/state")
+async def registers_state() -> dict[str, Any]:
+    from localai.registers import preview as reg_preview
+    m = _models_or_500()
+    ring = m.registers.snapshot()
+    named = {n: m.registers.get_named(n) or "" for n in m.registers.named_names()}
+    clip = _reg_pbpaste()
+    return {
+        "ring": ring,
+        "named": named,
+        "clip_preview": reg_preview(clip, 80) if clip.strip() else "",
+        "last_preview": reg_preview(m.register_last, 80) if m.register_last.strip() else "",
+    }
+
+
+@app.post("/registers/exec")
+async def registers_exec(req: RegisterExecRequest) -> dict[str, Any]:
+    """Parse one console line (assembler mnemonics or voice grammar) and
+    execute it. Response shape:
+
+        ok:          True/False
+        op:          decoded opcode ("APL @translate, r1 → …"), if parsed
+        status:      one-line result on success
+        error:       user-facing message on failure
+        prompt:      the rendered LLM prompt (APL only — the console
+                     shows it so prompt composition is inspectable)
+        duration_ms: wall time of the execute step
+    """
+    from localai.registers import (
+        ExecContext,
+        RegisterError,
+        execute as execute_register_op,
+        parse_console_command,
+    )
+
+    m = _models_or_500()
+
+    def _do() -> dict[str, Any]:
+        text = req.command.strip()
+        if not text:
+            return {"ok": False, "error": "pusta komenda"}
+        try:
+            op = parse_console_command(text)
+        except RegisterError as exc:
+            return {"ok": False, "error": str(exc)}
+        if op is None:
+            return {
+                "ok": False,
+                "error": "nie rozumiem — wpisz help (głosowo ta fraza "
+                         "poszłaby dalej do klasyfikatora gemma)",
+            }
+
+        prompt_holder: dict[str, str] = {}
+
+        def _llm(prompt: str) -> str:
+            prompt_holder["prompt"] = prompt
+            with m._llm_lock:
+                return m.llm.generate(
+                    prompt=prompt, system_prompt="",
+                    max_tokens=2000, temperature=0.0,
+                )
+
+        def _skill_body(name: str) -> str | None:
+            if m.skills is None:
+                return None
+            skill = m.skills.get(name)
+            return skill.body if skill is not None else None
+
+        ctx = ExecContext(
+            clipboard_read=_reg_pbpaste,
+            clipboard_write=_reg_pbcopy,
+            # From a web console there's no meaningful "cursor" to paste
+            # at — PASTE degrades to copy; the user hits ⌘V themselves.
+            paste=_reg_pbcopy,
+            llm=_llm,
+            skill_body=_skill_body,
+            last=m.register_last,
+        )
+        t0 = time.monotonic()
+        with m.register_lock:
+            try:
+                status = execute_register_op(op, m.registers, ctx)
+            except RegisterError as exc:
+                return {"ok": False, "op": op.describe(), "error": str(exc)}
+            except Exception as exc:
+                logger.exception("register exec failed: %r", text)
+                return {"ok": False, "op": op.describe(), "error": f"błąd wykonania: {exc}"}
+            m.register_last = ctx.last
+        _emit(f"[registers] {op.describe()} → {status!r}")
+        result: dict[str, Any] = {
+            "ok": True,
+            "op": op.describe(),
+            "status": status,
+            "duration_ms": round((time.monotonic() - t0) * 1000.0, 1),
+        }
+        if "prompt" in prompt_holder:
+            result["prompt"] = prompt_holder["prompt"]
+        return result
+
+    return await _run_in_thread(_do)
 
 
 class TTSRequest(BaseModel):

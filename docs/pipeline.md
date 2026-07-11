@@ -153,6 +153,7 @@ Every other skill is short-form and runs through the post-STT classifier
 | Layer | What | Latency | When it wins |
 |---|---|---|---|
 | 1. `_open_app_shortcut` regex | `Otwórz/Uruchom/Open <app>` | sub-ms | >50% of voice commands |
+| 1.5. register-machine grammar | Prompt-register opcodes ([docs/registers.md](registers.md)) | sub-ms | "rejestr/register/schowek" commands |
 | 2. gemma `choice` over skills | All registered skills + "none" | ~500ms warm | Skill-driven actions |
 | 3. `/intent_fast` → `/intent` | Legacy intent vocabulary | ~1-15s | Calendar, reminder, message, etc. |
 
@@ -438,7 +439,8 @@ Is it a single-shot voice command?
 | [`wake_listener.py`](../src/localai/wake_listener.py) | openWakeWord + Silero VAD + audio capture state machine + mid-flight trigger spawn |
 | [`pipeline.py`](../src/localai/pipeline.py) | Three-layer classifier, dispatch routing, LLM skill execution, regex shortcuts |
 | [`skills.py`](../src/localai/skills.py) | `Skill` dataclass, frontmatter parser, `SkillRegistry`, hot-reload watcher, permission logic |
-| [`server.py`](../src/localai/server.py) | FastAPI: `/transcribe`, `/llm`, `/intent_fast`, `/intent`, `/skills`, `/skills/classify`, `/annotate*` |
+| [`registers.py`](../src/localai/registers.py) | Prompt-register machine: `RegisterFile`, voice-grammar parser, opcode executor ([docs/registers.md](registers.md)) |
+| [`server.py`](../src/localai/server.py) | FastAPI: `/transcribe`, `/llm`, `/intent_fast`, `/intent`, `/skills`, `/skills/classify`, `/annotate*`, `/registers*` |
 | [`client.py`](../src/localai/client.py) | HTTP client wrappers for menu app → server |
 | [`cli_dispatch.py`](../src/localai/cli_dispatch.py) | Legacy `HANDLERS` dict (note, calendar, message, ...) |
 | [`datalog.py`](../src/localai/datalog.py) | events.jsonl + annotations.jsonl writers/readers |

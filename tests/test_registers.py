@@ -1,0 +1,291 @@
+"""Register-file semantics and opcode execution (docs/registers.md).
+
+Executor side-effects are injected via ExecContext, so these tests run
+with dict-backed fakes — no pbpaste/Quartz/LLM server needed.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from localai.registers import (
+    ExecContext,
+    RegisterError,
+    RegisterFile,
+    execute,
+    parse_console_command,
+    preview,
+)
+
+
+@pytest.fixture()
+def regs(tmp_path: Path) -> RegisterFile:
+    return RegisterFile(path=tmp_path / "registers.json")
+
+
+def make_ctx(
+    clipboard: str = "",
+    llm_reply: str = "LLM-RESULT",
+    skills: dict[str, str] | None = None,
+) -> tuple[ExecContext, dict]:
+    """ExecContext with recording fakes. Returns (ctx, sink) where sink
+    captures clipboard writes, pastes, and LLM prompts."""
+    sink: dict = {"copied": [], "pasted": [], "prompts": []}
+
+    def _llm(prompt: str) -> str:
+        sink["prompts"].append(prompt)
+        return llm_reply
+
+    ctx = ExecContext(
+        clipboard_read=lambda: clipboard,
+        clipboard_write=lambda t: sink["copied"].append(t),
+        paste=lambda t: sink["pasted"].append(t),
+        llm=_llm,
+        skill_body=lambda name: (skills or {}).get(name),
+    )
+    return ctx, sink
+
+
+def run(text: str, regs: RegisterFile, ctx: ExecContext) -> str:
+    op = parse_console_command(text)
+    assert op is not None, f"{text!r} did not parse"
+    return execute(op, regs, ctx)
+
+
+# ── register file ─────────────────────────────────────────────────────────
+
+
+def test_persistence_roundtrip(tmp_path: Path) -> None:
+    path = tmp_path / "registers.json"
+    a = RegisterFile(path=path)
+    a.set_ring(2, "hello")
+    a.set_named("tłumacz", "Translate: {1}")
+
+    b = RegisterFile(path=path)
+    assert b.get_ring(2) == "hello"
+    assert b.get_named("tłumacz") == "Translate: {1}"
+
+
+def test_corrupt_state_file_starts_empty(tmp_path: Path) -> None:
+    path = tmp_path / "registers.json"
+    path.write_text("{not json", encoding="utf-8")
+    regs = RegisterFile(path=path)
+    assert regs.snapshot() == [""] * 8
+
+
+def test_free_index_is_lowest_empty(regs: RegisterFile) -> None:
+    regs.set_ring(0, "a")
+    regs.set_ring(2, "c")
+    assert regs.free_index() == 1
+
+
+def test_free_index_full_ring_raises(regs: RegisterFile) -> None:
+    for i in range(8):
+        regs.set_ring(i, f"v{i}")
+    with pytest.raises(RegisterError):
+        regs.free_index()
+
+
+def test_on_change_fires_per_mutation(regs: RegisterFile) -> None:
+    calls = []
+    regs.on_change = lambda: calls.append(1)
+    regs.set_ring(0, "x")
+    regs.clear(0)
+    regs.set_named("n", "v")
+    assert len(calls) == 3
+
+
+def test_cross_process_sync(tmp_path: Path) -> None:
+    """Two RegisterFile instances on the same path model the menu app and
+    the server sharing registers.json. Each must see the other's writes
+    on next access (mtime-based reload), and a mutation must not clobber
+    state written externally since our last load."""
+    path = tmp_path / "registers.json"
+    menubar = RegisterFile(path=path)
+    server = RegisterFile(path=path)
+
+    menubar.set_ring(0, "from voice")
+    assert server.get_ring(0) == "from voice"     # server reloads on access
+
+    server.set_ring(1, "from web console")        # syncs first, keeps r0
+    assert menubar.get_ring(0) == "from voice"
+    assert menubar.get_ring(1) == "from web console"
+
+    server.set_named("saved", "prompt")
+    assert menubar.get_named("saved") == "prompt"
+
+
+# ── deterministic opcodes ─────────────────────────────────────────────────
+
+
+def test_mov_clipboard(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx(clipboard="notatki ze spotkania")
+    run("Rejestr 2 ze schowka", regs, ctx)
+    assert regs.get_ring(2) == "notatki ze spotkania"
+
+
+def test_mov_empty_clipboard_raises(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx(clipboard="  ")
+    with pytest.raises(RegisterError):
+        run("Rejestr 2 ze schowka", regs, ctx)
+
+
+def test_mov_reg_to_reg_and_swap(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    regs.set_ring(1, "one")
+    regs.set_ring(2, "two")
+    run("Skopiuj rejestr 1 do rejestru 3", regs, ctx)
+    assert regs.get_ring(3) == "one"
+    run("Zamień rejestry 1 i 2", regs, ctx)
+    assert regs.get_ring(1) == "two" and regs.get_ring(2) == "one"
+
+
+def test_cat_into_free_register(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    regs.set_ring(0, "summary")
+    regs.set_ring(1, "actions")
+    run("Połącz rejestry 0 i 1", regs, ctx)
+    assert regs.get_ring(2) == "summary\n\nactions"
+
+
+def test_out_copy_and_paste(regs: RegisterFile) -> None:
+    ctx, sink = make_ctx()
+    regs.set_ring(4, "payload")
+    run("Skopiuj rejestr 4", regs, ctx)
+    assert sink["copied"] == ["payload"]
+    run("Wklej rejestr 4", regs, ctx)
+    assert sink["pasted"] == ["payload"]
+
+
+def test_out_empty_register_raises(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    with pytest.raises(RegisterError):
+        run("Wklej rejestr 4", regs, ctx)
+
+
+def test_clr_one_and_all(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    regs.set_ring(0, "a")
+    regs.set_ring(1, "b")
+    run("Wyczyść rejestr 0", regs, ctx)
+    assert regs.get_ring(0) == "" and regs.get_ring(1) == "b"
+    run("Wyczyść rejestry", regs, ctx)
+    assert regs.snapshot() == [""] * 8
+
+
+def test_sto_and_named_mov(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    regs.set_ring(2, "Przetłumacz na formalny polski: {1}")
+    run("Zapisz rejestr 2 jako tłumacz formalny", regs, ctx)
+    assert regs.get_named("tłumacz-formalny") == "Przetłumacz na formalny polski: {1}"
+    run("Wczytaj tłumacz formalny do rejestru 5", regs, ctx)
+    assert regs.get_ring(5) == "Przetłumacz na formalny polski: {1}"
+
+
+def test_show_lists_nonempty(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    regs.set_ring(1, "hello world")
+    regs.set_named("saved", "x")
+    out = run("Pokaż rejestry", regs, ctx)
+    assert "r1: hello world" in out
+    assert "@: saved" in out
+
+
+# ── APL ───────────────────────────────────────────────────────────────────
+
+
+def test_apl_positional_placeholder(regs: RegisterFile) -> None:
+    ctx, sink = make_ctx(llm_reply="wynik")
+    regs.set_ring(3, "Przetłumacz: {1}")
+    regs.set_ring(1, "dzień dobry")
+    run("Zastosuj rejestr 3 do rejestru 1", regs, ctx)
+    assert sink["prompts"] == ["Przetłumacz: dzień dobry"]
+    # Result lands in the lowest free register (r0).
+    assert regs.get_ring(0) == "wynik"
+    # %last updated for follow-up "zapisz wynik do rejestru N".
+    assert ctx.last == "wynik"
+
+
+def test_apl_no_placeholder_appends_args(regs: RegisterFile) -> None:
+    ctx, sink = make_ctx()
+    regs.set_ring(3, "Streszczenie w 3 punktach:")
+    regs.set_ring(1, "długi tekst")
+    run("Zastosuj rejestr 3 do rejestru 1", regs, ctx)
+    assert sink["prompts"] == ["Streszczenie w 3 punktach:\n\ndługi tekst"]
+
+
+def test_apl_skill_body_placeholders_map_to_arg(regs: RegisterFile) -> None:
+    # Existing SKILL.md prompt bodies use {clipboard}/{transcript} — as
+    # code registers they receive the first data operand instead.
+    ctx, sink = make_ctx(skills={"translate": "Translate to English: {clipboard}"})
+    regs.set_ring(1, "kot")
+    run("Zastosuj translate do rejestru 1", regs, ctx)
+    assert sink["prompts"] == ["Translate to English: kot"]
+
+
+def test_apl_named_prefers_library_over_skill(regs: RegisterFile) -> None:
+    ctx, sink = make_ctx(skills={"tłumacz": "SKILL BODY {1}"})
+    regs.set_named("tłumacz", "LIBRARY {1}")
+    regs.set_ring(1, "x")
+    run("Zastosuj tłumacz do rejestru 1", regs, ctx)
+    assert sink["prompts"] == ["LIBRARY x"]
+
+
+def test_apl_unknown_name_raises(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    regs.set_ring(1, "x")
+    with pytest.raises(RegisterError):
+        run("Zastosuj nieistniejący do rejestru 1", regs, ctx)
+
+
+def test_apl_in_place_overwrites_data_register(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx(llm_reply="poprawione")
+    regs.set_ring(3, "Popraw gramatykę: {1}")
+    regs.set_ring(1, "błendny tekst")
+    run("Zastosuj rejestr 3 do rejestru 1 w miejscu", regs, ctx)
+    assert regs.get_ring(1) == "poprawione"
+    # r0 stays free — nothing allocated.
+    assert regs.get_ring(0) == ""
+
+
+def test_apl_on_clipboard(regs: RegisterFile) -> None:
+    ctx, sink = make_ctx(clipboard="tekst ze schowka")
+    regs.set_ring(3, "Streść: {1}")
+    run("Zastosuj rejestr 3 do schowka", regs, ctx)
+    assert sink["prompts"] == ["Streść: tekst ze schowka"]
+    assert regs.get_ring(0) == "LLM-RESULT"
+
+
+def test_apl_two_args(regs: RegisterFile) -> None:
+    ctx, sink = make_ctx()
+    regs.set_ring(3, "Porównaj {1} z {2}")
+    regs.set_ring(1, "A")
+    regs.set_ring(2, "B")
+    run("Zastosuj rejestr 3 do rejestru 1 i 2", regs, ctx)
+    assert sink["prompts"] == ["Porównaj A z B"]
+
+
+def test_set_console_op(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    run("SET r2 ręcznie wpisany tekst", regs, ctx)
+    assert regs.get_ring(2) == "ręcznie wpisany tekst"
+
+
+def test_asm_apl_in_place(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx(llm_reply="lepiej")
+    regs.set_ring(3, "Popraw: {1}")
+    regs.set_ring(1, "gorzej")
+    run("APL! r3, r1", regs, ctx)
+    assert regs.get_ring(1) == "lepiej"
+
+
+# ── misc ──────────────────────────────────────────────────────────────────
+
+
+def test_preview_flattens_and_truncates() -> None:
+    assert preview("a\nb\tc") == "a b c"
+    long = "x" * 100
+    assert len(preview(long)) == 40
+    assert preview(long).endswith("…")

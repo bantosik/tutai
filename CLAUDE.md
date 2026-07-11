@@ -40,8 +40,8 @@ After a code change to anything inside `src/localai/`:
 | What changed                         | Restart                                                    |
 |--------------------------------------|------------------------------------------------------------|
 | `app.py`, `wake_listener.py`, `pipeline.py`, `cli_dispatch.py`, `intent_prompts.py`, `datalog.py` | menu bar |
-| `server.py`, `intent_prompts.py`, anything imported by the server | server |
-| `intent_prompts.py` (used by both)   | both                                                       |
+| `server.py`, `registers_ui.py`, `intent_prompts.py`, anything imported by the server | server |
+| `intent_prompts.py`, `registers.py` (used by both) | both                                          |
 | `~/.config/localai/config.yaml`      | both                                                       |
 
 Commands:

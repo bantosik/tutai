@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 import sys
 import threading
 import webbrowser
@@ -17,6 +18,7 @@ from PyObjCTools import AppHelper
 from localai.config import AppConfig
 from localai.datalog import make_logger
 from localai.pipeline import Pipeline, _play_sound_async
+from localai.registers import RING_SIZE, preview
 from localai.wake_listener import (
     S_ARMED,
     S_LISTENING,
@@ -93,16 +95,36 @@ class LocalAIApp(rumps.App):
         self._annotate_item = rumps.MenuItem(
             "Open Annotator", callback=self._open_annotator
         )
+        self._registers_page_item = rumps.MenuItem(
+            "Open Registers", callback=self._open_registers_page
+        )
+
+        # Register HUD — one row per ring register (docs/registers.md).
+        # Rows show a preview of the register's content; clicking a
+        # non-empty row copies it to the clipboard (mouse equivalent of
+        # "skopiuj rejestr N"). Titles refresh via the register file's
+        # on_change callback.
+        self._registers_menu = rumps.MenuItem("Registers")
+        self._register_items: list[rumps.MenuItem] = []
+        self._register_callbacks = [self._make_register_copy(i) for i in range(RING_SIZE)]
+        for i in range(RING_SIZE):
+            item = rumps.MenuItem(f"r{i} —")
+            item.set_callback(None)
+            self._registers_menu.add(item)
+            self._register_items.append(item)
 
         self.menu = [
             self._status_item,
             None,
             self._pause_item,
             self._cancel_item,
+            self._registers_menu,
+            self._registers_page_item,
             self._annotate_item,
             None,
             rumps.MenuItem("Quit", callback=self._quit),
         ]
+        self.pipeline.registers.on_change = self._on_registers_change
 
         self._wake_listener: WakeListener | None = None
         self._click_target: _ClickTarget | None = None
@@ -127,6 +149,8 @@ class LocalAIApp(rumps.App):
         self._click_target = _ClickTarget.alloc().initWithCallback_(self._on_icon_cancel)
         # Install the initial menu-bar icon now that _nsapp exists.
         self._set_icon("listening")
+        # Registers persisted from a previous session — render them now.
+        self._refresh_registers()
         threading.Thread(target=self._bootstrap, daemon=True).start()
 
     def _set_icon(self, state: str) -> None:
@@ -288,6 +312,33 @@ class LocalAIApp(rumps.App):
         except Exception:
             logger.exception("Failed to remove utterance menu item")
 
+    # ── register HUD ─────────────────────────────────────────────────────
+
+    def _make_register_copy(self, idx: int):
+        """Click handler factory: copy register `idx` to the clipboard."""
+
+        def _copy(_sender: rumps.MenuItem) -> None:
+            value = self.pipeline.registers.snapshot()[idx]
+            if value.strip():
+                subprocess.run(["pbcopy"], input=value, text=True, check=False)
+
+        return _copy
+
+    def _on_registers_change(self) -> None:
+        # Fires from the pipeline worker thread after every register
+        # mutation; bounce to main before touching AppKit.
+        AppHelper.callAfter(self._refresh_registers)
+
+    def _refresh_registers(self) -> None:
+        snap = self.pipeline.registers.snapshot()
+        for i, (item, value) in enumerate(zip(self._register_items, snap)):
+            if value.strip():
+                item.title = f"r{i}  {preview(value)}"
+                item.set_callback(self._register_callbacks[i])
+            else:
+                item.title = f"r{i} —"
+                item.set_callback(None)  # greyed out
+
     # ── callbacks ────────────────────────────────────────────────────────
 
     def _on_command_audio(
@@ -340,6 +391,15 @@ class LocalAIApp(rumps.App):
             webbrowser.open(f"{base}/annotate")
         except Exception:
             logger.exception("failed to open annotator URL")
+
+    def _open_registers_page(self, _sender: rumps.MenuItem) -> None:
+        """Open the server's /registers web console — same RegisterFile
+        this app mutates by voice, plus a typed opcode console."""
+        base = os.environ.get("LOCALAI_SERVER", "http://127.0.0.1:8765").rstrip("/")
+        try:
+            webbrowser.open(f"{base}/registers")
+        except Exception:
+            logger.exception("failed to open registers URL")
 
     def _on_icon_cancel(self) -> None:
         if self._wake_listener is not None:

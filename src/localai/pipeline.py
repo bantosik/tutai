@@ -75,6 +75,13 @@ from localai.client import get_server_url
 from localai.config import AppConfig, ModelConfig
 from localai.datalog import DataLoggerProtocol, NullLogger
 from localai.llm import LLMInference
+from localai.registers import (
+    ExecContext,
+    RegisterError,
+    RegisterFile,
+    execute as execute_register_op,
+    parse_register_command,
+)
 from localai.skills import Skill, SkillRegistry
 from localai.stt import SpeechToText
 from localai.timing import Phases, measure
@@ -257,6 +264,31 @@ def _speak_async(server_url: str, text: str) -> None:
     threading.Thread(target=_run, daemon=True, name="tts-speak").start()
 
 
+# ─── Register-machine side-effect callables ──────────────────────────────
+#
+# Injected into registers.ExecContext so the executor stays free of
+# subprocess/Quartz dependencies (and therefore trivially testable).
+
+
+def _pbpaste() -> str:
+    cp = subprocess.run(
+        ["pbpaste"], capture_output=True, text=True, timeout=2.0, check=False,
+    )
+    return cp.stdout or ""
+
+
+def _pbcopy(text: str) -> None:
+    subprocess.run(["pbcopy"], input=text, text=True, timeout=2.0, check=False)
+
+
+def _paste_at_cursor(text: str) -> None:
+    # Quartz import is deferred: textinsert needs PyObjC, which the server
+    # process doesn't have (and OUT-paste only makes sense in the menu app).
+    from localai.textinsert import insert_text
+
+    insert_text(text)
+
+
 # ─── Skill-payload helpers ────────────────────────────────────────────────
 
 
@@ -353,6 +385,7 @@ class Pipeline:
     def __init__(
         self, config: AppConfig, data_logger: DataLoggerProtocol | None = None,
         skills: SkillRegistry | None = None,
+        registers: RegisterFile | None = None,
     ) -> None:
         self.config = config
         self.server_url = get_server_url()
@@ -370,6 +403,16 @@ class Pipeline:
         # Caller can inject a pre-built one for tests; the default loads
         # from the package's skills_builtin/ + ~/.config/localai/skills/.
         self._skills = skills if skills is not None else SkillRegistry()
+        # Prompt-register machine (docs/registers.md). The menu app reads
+        # `.registers` to render the HUD submenu and subscribes to its
+        # on_change callback. watch=True: the server's /registers web
+        # console mutates the same JSON file — the watcher picks those
+        # changes up so the HUD stays live (~2s poll, same as skills).
+        self.registers = registers if registers is not None else RegisterFile(watch=True)
+        # %last pseudo-register — result of the previous APL. Transient by
+        # design (not persisted): "the last result" shouldn't outlive the
+        # session that produced it.
+        self._register_last = ""
 
     # ─── Trigger detection hooks (consumed by WakeListener) ─────────────
     #
@@ -575,6 +618,14 @@ class Pipeline:
                 )
                 return
 
+            # ─── Register-machine opcode ────────────────────────────────
+            # Layer 1.5 parsed the utterance into a RegisterOp (or a
+            # recognized-but-invalid command). Deterministic ops run
+            # sub-ms; APL goes through /llm.
+            if intent_name == "register":
+                self._dispatch_register(intent_data, uid, on_status, phases)
+                return
+
             if on_status:
                 on_status(f"Dispatching: {intent_name}...")
 
@@ -741,6 +792,109 @@ class Pipeline:
             _play_sound_async(self.config.feedback.sound_done)
         if on_status:
             on_status(f"Done: {skill_name}")
+
+    def _dispatch_register(
+        self,
+        intent_data: dict,
+        uid: int,
+        on_status: StatusCallback | None,
+        phases: Phases,
+    ) -> None:
+        """Execute one register-machine opcode (docs/registers.md).
+
+        Deterministic ops (MOV/SWP/CAT/STO/CLR/OUT/SHOW) touch only the
+        register file and the clipboard. APL renders the code register as
+        a prompt and calls /llm — same server path as kind:llm skills.
+        Every op lands in events.jsonl as `register:<OPCODE>`.
+        """
+        from localai.cli_dispatch import _notify
+
+        op = intent_data.get("register_op")
+        intent_label = f"register:{op.op}" if op is not None else "register:ERR"
+        dispatch_t0 = time.monotonic()
+
+        error = intent_data.get("register_error")
+        if error or op is None:
+            error = error or "nierozpoznana komenda rejestrów"
+            _notify("LocalAI: rejestry", error)
+            phases.finish()
+            self._datalog.dispatch(
+                uid=uid, intent=intent_label, ok=False, result=error,
+                duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+            )
+            _play_sound_async(self.config.feedback.sound_error)
+            if on_status:
+                on_status("Error: register")
+            return
+
+        if on_status:
+            on_status(f"Register {op.op}...")
+
+        ctx = ExecContext(
+            clipboard_read=_pbpaste,
+            clipboard_write=_pbcopy,
+            paste=_paste_at_cursor,
+            llm=self._register_llm,
+            skill_body=self._skill_body,
+            last=self._register_last,
+        )
+        try:
+            with phases.step("dispatch", intent=intent_label):
+                status = execute_register_op(op, self.registers, ctx)
+        except RegisterError as exc:
+            _notify("LocalAI: rejestry", str(exc))
+            phases.finish()
+            self._datalog.dispatch(
+                uid=uid, intent=intent_label, ok=False, result=str(exc),
+                duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+            )
+            _play_sound_async(self.config.feedback.sound_error)
+            if on_status:
+                on_status("Error: register")
+            return
+        except Exception as exc:
+            logger.exception("Register dispatch failed")
+            _notify("LocalAI: action failed", str(exc))
+            phases.finish()
+            self._datalog.dispatch(
+                uid=uid, intent=intent_label, ok=False, result=str(exc),
+                duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+            )
+            _play_sound_async(self.config.feedback.sound_error)
+            if on_status:
+                on_status("Error: register")
+            return
+
+        self._register_last = ctx.last
+        _notify("LocalAI: rejestry", status[:200])
+        self._datalog.dispatch(
+            uid=uid, intent=intent_label, ok=True, result=status,
+            duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+        )
+        phases.finish()
+        _play_sound_async(self.config.feedback.sound_done)
+        if on_status:
+            on_status(f"Done: {op.op}")
+
+    def _register_llm(self, prompt: str) -> str:
+        """LLM callable for APL. Server mode only — same constraint as
+        kind:llm skills (the menu app never loads a 32B in-process)."""
+        if not self.server_url:
+            raise RegisterError("APL wymaga trybu serwera (LOCALAI_SERVER)")
+        return client.llm(
+            self.server_url,
+            prompt=prompt,
+            system=None,
+            max_tokens=2000,
+            temperature=0.0,
+        )
+
+    def _skill_body(self, name: str) -> str | None:
+        """@name fallback for register reads: named library misses resolve
+        against the skill registry, so `APL @translate …` reuses SKILL.md
+        prompt bodies directly."""
+        skill = self._skills.get(name)
+        return skill.body if skill is not None else None
 
     def _handle_subprocess_skill(
         self,
@@ -1086,6 +1240,26 @@ class Pipeline:
         if shortcut is not None:
             logger.info("intent shortcut: open_app app_name=%r", shortcut["params"]["app_name"])
             return shortcut, "shortcut"
+
+        # Layer 1.5: prompt-register machine (docs/registers.md). Closed
+        # grammar, regex-parsed — sub-ms like open_app. A recognized
+        # command with a bad operand (register index out of range) still
+        # short-circuits here: the user clearly addressed the register
+        # machine, so surface the error instead of letting gemma guess.
+        try:
+            reg_op = parse_register_command(text)
+        except RegisterError as exc:
+            logger.info("register command with bad operand: %s", exc)
+            return {
+                "intent": "register", "english": text, "params": {},
+                "register_error": str(exc),
+            }, "shortcut"
+        if reg_op is not None:
+            logger.info("intent shortcut: register %s", reg_op.describe())
+            return {
+                "intent": "register", "english": reg_op.describe(), "params": {},
+                "register_op": reg_op,
+            }, "shortcut"
 
         # Layer 2: gemma classify over skill registry. Cheap to skip
         # entirely if there's no server (in-process mode never had a

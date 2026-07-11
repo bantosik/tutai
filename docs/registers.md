@@ -1,0 +1,158 @@
+# Prompt registers
+
+A tiny voice-operated register machine for mixing and matching text and
+prompts. Eight visible registers hold plain text; the same register can
+act as **data** (a copied paragraph) or as **code** (a prompt template),
+depending on where it appears in an opcode — homoiconic, like Lisp.
+
+Implementation: [`registers.py`](../src/localai/registers.py). Pipeline
+wiring: Layer 1.5 in [`pipeline.py`](../src/localai/pipeline.py) (regex
+shortcut, sub-ms — register commands never reach the gemma classifier).
+HUD: "Registers" submenu in the menu bar, one row per register, click to
+copy. Web console: `http://127.0.0.1:8765/registers` (menu bar → **Open
+Registers**) — see below.
+
+## Register file
+
+| Register | Role | Lifetime |
+|---|---|---|
+| `r0`–`r7` | working set; results allocate into the **lowest free** slot | `~/.local/share/localai/registers.json`, survives restarts |
+| `@name` | named library (saved prompts and snippets) | same JSON; on *read*, misses fall back to SKILL.md bodies (`@translate` works) |
+| `%clip` | live system clipboard | read-only |
+| `%last` | result of the previous `APL` | transient, not persisted |
+
+When the ring is full, ops that need a free register fail with a
+notification instead of silently clobbering a slot.
+
+## Opcodes and voice grammar
+
+Every phrase exists in Polish and English; register indices accept digits
+and number words ("rejestr trzy"). One short (≤5 char) hallucinated
+leading word is tolerated, same as skill triggers.
+
+| Op | What | Say (PL) | Say (EN) |
+|---|---|---|---|
+| `MOV` | clipboard → rN | "rejestr 2 ze schowka" / "skopiuj schowek do rejestru 2" | "register 2 from clipboard" / "copy clipboard to register 2" |
+| `MOV` | rA → rB | "skopiuj rejestr 1 do rejestru 2" | "copy register 1 to register 2" |
+| `MOV` | %last → rN | "zapisz wynik do rejestru 4" | "save result to register 4" |
+| `MOV` | @name → rN | "wczytaj tłumacz do rejestru 3" | "load fix grammar into register 3" |
+| `OUT` | paste rN at cursor | "wklej rejestr 2" | "paste register 2" |
+| `OUT` | copy rN to clipboard | "skopiuj rejestr 2" | "copy register 2" |
+| `CAT` | rA+rB[+rC] → free | "połącz rejestry 1 i 2" | "join registers 1 and 2" |
+| `SWP` | rA ↔ rB | "zamień rejestry 1 i 2" | "swap registers 1 and 2" |
+| `STO` | rN → @name | "zapisz rejestr 2 jako tłumacz formalny" | "save register 2 as email tone" |
+| `CLR` | empty rN / all | "wyczyść rejestr 3" / "wyczyść rejestry" | "clear register 3" / "clear all registers" |
+| `SHOW` | list non-empty | "pokaż rejestry" | "show registers" |
+| `APL` | run code over data → free | "zastosuj rejestr 3 do rejestru 1 [i 2]" / "zastosuj tłumacz do schowka" | "apply register 3 to register 1" / "apply fix grammar to register 0" |
+| `APL` | …overwrite data reg | "… w miejscu" | "… in place" |
+
+Spoken names normalize to kebab-case ("fix grammar" → `fix-grammar`), so
+they line up with skill names and library keys.
+
+## APL semantics (the generative core)
+
+The first operand's text is the prompt; remaining operands are data:
+
+- `{1}`, `{2}`… positional placeholders substitute the data operands.
+- `{transcript}` / `{clipboard}` / `{input}` map to the first data
+  operand — existing SKILL.md prompt bodies work as code registers
+  unchanged.
+- No placeholders at all → data is appended after a blank line
+  (the zero-ceremony case: `"Streszczenie w 3 punktach:"` + data).
+
+The result goes to the lowest free register (or replaces the data
+register with "w miejscu" / "in place") and also becomes `%last`.
+`APL` calls the server's `/llm` with the default backend; deterministic
+ops never touch an LLM.
+
+## Example sessions
+
+Email pipeline:
+
+    "rejestr jeden ze schowka"                — raw notes → r1
+    "zastosuj streszczenie do rejestru 1"     — summary → r2 (lowest free)
+    "zastosuj action items do rejestru 1"     — actions → r3
+    "połącz rejestry 2 i 3"                   — → r4
+    "zastosuj tłumacz formalny do rejestru 4" — → r5
+    "wklej rejestr 5"
+
+Save a reusable prompt:
+
+    (copy a prompt draft)
+    "rejestr zero ze schowka"
+    "zapisz rejestr 0 jako mój styl"
+    …later…
+    "zastosuj mój styl do schowka"
+
+Iterate on a prompt in place:
+
+    "zastosuj rejestr 3 do rejestru 1"           — try it, result → r0
+    (edit r3 via clipboard: "skopiuj rejestr 3", edit, "rejestr 3 ze schowka"… full ring? "wyczyść rejestr 0" first)
+    "zastosuj rejestr 3 do rejestru 1 w miejscu" — happy? overwrite r1
+
+## Web console — `/registers`
+
+Served by the FastAPI server ([`registers_ui.py`](../src/localai/registers_ui.py)
+holds the HTML, endpoints in [`server.py`](../src/localai/server.py)).
+Register file + named library + `%clip`/`%last` preview on the left, a
+console on the right. The console accepts **both syntaxes** on one input
+line (typed, with ↑/↓ history):
+
+    MOV r2, %clip        SWP r1, r2         CAT r1, r2[, r3]
+    STO @nazwa, r2       CLR r3 | CLR *     APL[!] kod, dane…
+    OUT r2 | PASTE r2    SHOW               SET r2 dowolny tekst
+
+plus the full voice grammar ("zastosuj tłumacz do rejestru 1"). `SET` is
+console-only (direct literal write). `APL` runs through the server's real
+LLM, and the console prints the rendered prompt before the result — the
+whole point is seeing exactly what prompt your composition produced.
+`PASTE` degrades to copy from the web (no cursor to paste at).
+
+Endpoints:
+
+| Endpoint | What |
+|---|---|
+| `GET /registers` | the console page |
+| `GET /registers/state` | `{ring, named, clip_preview, last_preview}` — UI polls every 2.5s |
+| `POST /registers/exec` | `{command}` → `{ok, op, status, prompt?, duration_ms}` or `{ok: false, error}` |
+
+### Cross-process state
+
+Menu app (voice) and server (web console) each hold a `RegisterFile` on
+the same `registers.json`. Writes are atomic (tmp + rename); every
+accessor reloads first when the file's mtime+size changed since the last
+load/save. The menu app's instance also runs a 2s watcher (same idiom as
+`SkillRegistry`) so the HUD submenu reflects web-console mutations
+without a voice command in between. `%last` is intentionally per-process:
+"the last result" belongs to the surface that produced it.
+
+## Architecture notes
+
+- **Layer 1.5 shortcut**: the grammar is closed and always contains
+  "rejestr"/"register"/"schowek", so `parse_register_command` gates on a
+  substring check before trying opcode regexes. Recognized commands with
+  a bad operand (register 9) short-circuit with an error notification
+  rather than falling through to gemma — the user clearly addressed the
+  register machine.
+- **Observability**: each op logs to `events.jsonl` as
+  `register:<OPCODE>` via the normal dispatch event.
+- **HUD**: `RegisterFile.on_change` fires after every mutation; the menu
+  app bounces to the main thread and refreshes the submenu titles.
+  Clicking a non-empty row copies that register (mouse `OUT`).
+
+## Deliberately not in v0
+
+Planned second wave, in rough value order:
+
+- **`ABS dst, before, after`** — induce a reusable prompt from a worked
+  example ("here's the input and the output I wrote by hand; write the
+  instruction"). Teach-by-demonstration; the induced prompt is `STO`-able.
+- **`GEN dst, "…"`** — freeform generation from a spoken literal.
+- **`MAP` / `RED`** — per-line fan-out and fold over list registers.
+- **`VAR` / `JDG`** — n variants into n free registers; judge/merge two
+  candidates against criteria held in a register.
+- **`REF! rN, "complaint"`** — LLM rewrites the prompt held in rN.
+- **Natural-language sugar** — a gemma layer that compiles loose
+  phrasings to opcodes when the strict grammar misses.
+- **Per-code-register backend** — named library entries carrying a
+  `backend:` like skills do.
