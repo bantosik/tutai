@@ -267,6 +267,52 @@ def test_apl_two_args(regs: RegisterFile) -> None:
     assert sink["prompts"] == ["Porównaj A z B"]
 
 
+def test_few_builds_deterministic_template(regs: RegisterFile) -> None:
+    ctx, sink = make_ctx()
+    regs.set_ring(1, "kot")
+    regs.set_ring(2, "cat")
+    regs.set_ring(3, "pies")
+    regs.set_ring(4, "dog")
+    run("FEW r1, r2, r3, r4", regs, ctx)
+    template = regs.get_ring(0)  # lowest free
+    assert "Wejście:\nkot" in template and "Wyjście:\ncat" in template
+    assert "Wejście:\npies" in template and "Wyjście:\ndog" in template
+    assert template.endswith("Wejście:\n{1}\n\nWyjście:")
+    assert sink["prompts"] == []  # deterministic — no LLM call
+
+    # The FEW output is immediately usable as APL code.
+    regs.set_ring(5, "ryba")
+    run("APL r0, r5", regs, ctx)
+    assert sink["prompts"] and "Wejście:\nryba" in sink["prompts"][0]
+
+
+def test_abs_induces_prompt_via_llm(regs: RegisterFile) -> None:
+    ctx, sink = make_ctx(llm_reply="Przetłumacz na angielski: {1}")
+    regs.set_ring(1, "kot")
+    regs.set_ring(2, "cat")
+    run("wyprowadź prompt z rejestrów 1 i 2", regs, ctx)
+    assert len(sink["prompts"]) == 1
+    assert "Wejście:\nkot" in sink["prompts"][0]
+    assert "Wyjście:\ncat" in sink["prompts"][0]
+    assert regs.get_ring(0) == "Przetłumacz na angielski: {1}"
+    assert ctx.last == "Przetłumacz na angielski: {1}"
+
+
+def test_abs_appends_placeholder_when_model_drops_it(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx(llm_reply="Przetłumacz na angielski.")
+    regs.set_ring(1, "kot")
+    regs.set_ring(2, "cat")
+    run("ABS r1, r2", regs, ctx)
+    assert regs.get_ring(0).endswith("{1}")
+
+
+def test_few_empty_register_raises(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    regs.set_ring(1, "kot")
+    with pytest.raises(RegisterError):
+        run("FEW r1, r2", regs, ctx)  # r2 empty
+
+
 def test_set_console_op(regs: RegisterFile) -> None:
     ctx, _ = make_ctx()
     run("SET r2 ręcznie wpisany tekst", regs, ctx)

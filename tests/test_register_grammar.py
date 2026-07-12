@@ -209,6 +209,45 @@ def test_asm_specials() -> None:
         parse_asm("MOV r2")  # missing src
 
 
+def test_few_abs_voice_grammar() -> None:
+    parsed = _parse("Zbuduj few shot z rejestrów 1 i 2")
+    assert parsed is not None and parsed.op == "FEW" and parsed.srcs == ["r1", "r2"]
+
+    parsed = _parse("zbuduj przykłady z rejestrów 1, 2 i 3 4")
+    assert parsed is not None and parsed.op == "FEW"
+    assert parsed.srcs == ["r1", "r2", "r3", "r4"]
+
+    parsed = _parse("Build examples from registers 0 2")
+    assert parsed is not None and parsed.op == "FEW" and parsed.srcs == ["r0", "r2"]
+
+    parsed = _parse("Wyprowadź prompt z rejestrów 1 i 2")
+    assert parsed is not None and parsed.op == "ABS" and parsed.srcs == ["r1", "r2"]
+
+    parsed = _parse("Derive prompt from registers 1 2 3 4")
+    assert parsed is not None and parsed.op == "ABS"
+    assert parsed.srcs == ["r1", "r2", "r3", "r4"]
+
+    # Odd count = recognized command with bad operands → error, not gemma.
+    with pytest.raises(RegisterError):
+        _parse("Zbuduj few shot z rejestrów 1 2 3")
+    with pytest.raises(RegisterError):
+        _parse("Wyprowadź prompt z rejestrów 1 2 9")
+
+
+def test_few_abs_asm() -> None:
+    parsed = parse_asm("FEW r1, r2, r3, r4")
+    assert parsed is not None and parsed.op == "FEW"
+    assert parsed.srcs == ["r1", "r2", "r3", "r4"]
+
+    parsed = parse_asm("ABS r1, r2")
+    assert parsed is not None and parsed.op == "ABS" and parsed.srcs == ["r1", "r2"]
+
+    with pytest.raises(RegisterError):
+        parse_asm("FEW r1, r2, r3")  # odd
+    with pytest.raises(RegisterError):
+        parse_asm("ABS r1")  # single operand
+
+
 def test_console_command_prefers_asm_but_falls_back_to_voice() -> None:
     # Plain asm line.
     parsed = parse_console_command("MOV r2, %clip")

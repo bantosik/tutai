@@ -308,6 +308,8 @@ REGISTERS_HTML = """<!DOCTYPE html>
     ["APL @kod, r1[, r2]", "\\u201Ezastosuj kod do rejestru 1 [i 2]\\u201D \\u2014 wynik \\u2192 wolny rejestr"],
     ["APL! r3, r1", "\\u201Ezastosuj rejestr 3 do rejestru 1 w miejscu\\u201D"],
     ["APL @kod, %clip", "\\u201Ezastosuj kod do schowka\\u201D"],
+    ["FEW we1, wy1[, we2, wy2\\u2026]", "\\u201Ezbuduj few shot z rejestr\\u00F3w 1 2 [3 4]\\u201D \\u2014 pary \\u2192 prompt few-shot z {1}, bez LLM"],
+    ["ABS we1, wy1[, we2, wy2\\u2026]", "\\u201Ewyprowad\\u017A prompt z rejestr\\u00F3w 1 i 2\\u201D \\u2014 LLM indukuje instrukcj\\u0119 z par (odwrotno\\u015B\\u0107 APL)"],
     ["CAT r1, r2[, r3]", "\\u201Epo\\u0142\\u0105cz rejestry 1 i 2\\u201D \\u2192 wolny rejestr"],
     ["SWP r1, r2", "\\u201Ezamie\\u0144 rejestry 1 i 2\\u201D"],
     ["STO @nazwa, r2", "\\u201Ezapisz rejestr 2 jako nazwa\\u201D"],

@@ -15,6 +15,10 @@ Opcode set (v0):
     STO   @name ← src          persist a register into the named library
     CLR   rN | *               empty one register / the whole ring
     APL   free ← code, data…   run code register's text as an LLM prompt
+    FEW   free ← in,out,…      pack example pairs into a few-shot prompt
+                               (deterministic — no LLM; ends in a {1} slot)
+    ABS   free ← in,out,…      induce an instruction from example pairs
+                               (LLM; the inverse of APL: data+result → code)
     OUT   src                  emit: paste at cursor or copy to clipboard
     SHOW  —                    notification listing non-empty registers
 
@@ -312,6 +316,24 @@ def _idx(m: re.Match[str], tag: str) -> int:
     return val
 
 
+# Digit list for pair-based ops (FEW/ABS): "1 i 2", "1, 2 i 3 4", "0 2 4 6".
+# Digits only — number words would make the list boundary ambiguous.
+_NUM_LIST = r"(?P<nums>\d+(?:[\s,]+(?:(?:i|and|oraz)\s+)?\d+)+)"
+
+
+def _num_list_refs(nums: str) -> list[str]:
+    """Digit list → ring refs, validated as (input, output) pairs."""
+    idxs = [int(x) for x in re.findall(r"\d+", nums)]
+    for v in idxs:
+        if not 0 <= v < RING_SIZE:
+            raise RegisterError(f"brak rejestru r{v} (0–{RING_SIZE - 1})")
+    if len(idxs) < 2 or len(idxs) % 2:
+        raise RegisterError(
+            "potrzebuję par wejście/wyjście — parzysta liczba rejestrów (np. 1 2 albo 1 2 3 4)"
+        )
+    return [f"r{v}" for v in idxs]
+
+
 def _rx(pattern: str) -> re.Pattern[str]:
     return re.compile(_LEAD + pattern + _TAIL, re.IGNORECASE)
 
@@ -405,6 +427,26 @@ _GRAMMAR: list[tuple[re.Pattern[str], Callable[[re.Match[str]], RegisterOp]]] = 
         _rx(rf"(?:skopiuj|kopiuj|copy)\s+{_reg('a')}(?:\s+(?:do|to)\s+{_CLIP_WORDS})?"),
         lambda m: RegisterOp(op="OUT", srcs=[f"r{_idx(m, 'a')}"], paste=False),
     ),
+    # FEW — "zbuduj few shot z rejestrów 1 i 2 [i 3 i 4]" / "zbuduj przykłady z…"
+    # / "build examples from registers 1 2 3 4". Deterministic few-shot
+    # packing: consecutive registers are (input, output) pairs.
+    (
+        _rx(
+            r"(?:zbuduj|build)\s+(?:few[\s\-]*shot\w*|przykład\w*|examples?)\s+"
+            rf"(?:z|ze|from)\s+(?:rejestr\w{{0,4}}|registers?)\s+{_NUM_LIST}"
+        ),
+        lambda m: RegisterOp(op="FEW", srcs=_num_list_refs(m.group("nums"))),
+    ),
+    # ABS — "wyprowadź prompt z rejestrów 1 i 2" / "derive prompt from
+    # registers 1 and 2". LLM induces an instruction from the pairs.
+    (
+        _rx(
+            r"(?:wyprowadź|wyprowadz|wywnioskuj|derive|induce)\s+"
+            r"(?:prompt|instrukcję|instrukcje|instruction)\s+"
+            rf"(?:z|ze|from)\s+(?:rejestr\w{{0,4}}|registers?)\s+{_NUM_LIST}"
+        ),
+        lambda m: RegisterOp(op="ABS", srcs=_num_list_refs(m.group("nums"))),
+    ),
     # APL, code by register — "zastosuj rejestr 3 do rejestru 1 [i 2] [w miejscu]"
     (
         _rx(
@@ -476,13 +518,16 @@ def parse_register_command(text: str) -> RegisterOp | None:
 #
 #     MOV r2, %clip        SWP r1, r2         CAT r1, r2[, r3]
 #     STO @nazwa, r2       CLR r3 | CLR *     APL[!] kod, dane…
-#     OUT r2 | PASTE r2    SHOW               SET r2 dowolny tekst
+#     FEW in, out[, …]     ABS in, out[, …]   OUT r2 | PASTE r2
+#     SHOW                 SET r2 dowolny tekst
 #
 # SET is console-only (direct literal write — no voice equivalent; you'd
 # dictate into the clipboard instead).
 
 _ASM_HEAD_RE = re.compile(r"^\s*([A-Za-z]{3,5})(!?)\s*(.*)$", re.DOTALL)
-_ASM_OPS = frozenset({"MOV", "SWP", "CAT", "STO", "CLR", "APL", "OUT", "PASTE", "SHOW", "SET"})
+_ASM_OPS = frozenset(
+    {"MOV", "SWP", "CAT", "STO", "CLR", "APL", "FEW", "ABS", "OUT", "PASTE", "SHOW", "SET"}
+)
 _RING_REF_RE = re.compile(r"^r(\d+)$", re.IGNORECASE)
 
 
@@ -556,6 +601,14 @@ def parse_asm(text: str) -> RegisterOp | None:
             op="APL", srcs=[_parse_ref_token(p) for p in parts],
             in_place=bang, raw=text,
         )
+    if mnemonic in ("FEW", "ABS"):
+        if len(parts) < 2 or len(parts) % 2:
+            raise RegisterError(
+                f"składnia: {mnemonic} we1, wy1[, we2, wy2…] — pary wejście/wyjście"
+            )
+        return RegisterOp(
+            op=mnemonic, srcs=[_parse_ref_token(p) for p in parts], raw=text,
+        )
     # OUT / PASTE
     if len(parts) != 1:
         raise RegisterError(f"składnia: {mnemonic} src")
@@ -607,6 +660,33 @@ class ExecContext:
 
 # `{1}`..`{9}` positional placeholders in code-register text.
 _POSITIONAL_RE = re.compile(r"\{([1-9])\}")
+
+
+def _example_blocks(values: list[str]) -> str:
+    """Render (input, output) pairs as labelled blocks — shared by FEW
+    (verbatim into the template) and ABS (into the induction prompt)."""
+    blocks = [
+        f"Wejście:\n{values[i]}\n\nWyjście:\n{values[i + 1]}"
+        for i in range(0, len(values), 2)
+    ]
+    return "\n\n---\n\n".join(blocks)
+
+
+# ABS meta-prompt — the induction step. Kept short and blunt: local models
+# pad long meta-prompts with commentary; "zwróć wyłącznie instrukcję" plus
+# the {1} contract is the whole game. The {1} fallback in execute() covers
+# models that drop the placeholder anyway.
+_ABS_META = """Przeanalizuj poniższe pary wejście→wyjście i napisz jedną zwięzłą \
+instrukcję (prompt), która przekształca takie wejścia w takie wyjścia.
+
+Wymagania:
+- Instrukcja musi być samodzielna i napisana w języku przykładów.
+- Musi zawierać placeholder {1} dokładnie tam, gdzie ma zostać wstawione nowe wejście.
+- Zwróć wyłącznie instrukcję — bez komentarzy, bez powtarzania przykładów.
+
+Przykłady:
+
+"""
 
 
 def _render_prompt(code: str, args: list[str]) -> str:
@@ -734,6 +814,36 @@ def execute(op: RegisterOp, regs: RegisterFile, ctx: ExecContext) -> str:
             return f"wklejono {op.srcs[0]} ({len(value)} zn.)"
         ctx.clipboard_write(value)
         return f"schowek ← {op.srcs[0]} ({len(value)} zn.)"
+
+    if op.op == "FEW":
+        # Deterministic few-shot packing: no LLM. The result is a code
+        # register — examples verbatim, ending in an open {1} slot.
+        values = [_read_ref(r, regs, ctx) for r in op.srcs]
+        if len(values) < 2 or len(values) % 2:
+            raise RegisterError("FEW wymaga par wejście/wyjście (parzysta liczba operandów)")
+        template = (
+            _example_blocks(values) + "\n\n---\n\nWejście:\n{1}\n\nWyjście:"
+        )
+        idx = _ring_index(op.dst, regs)
+        regs.set_ring(idx, template)
+        return f"r{idx} ← few-shot z {len(values) // 2} par ({len(template)} zn.)"
+
+    if op.op == "ABS":
+        # Induction — the inverse of APL: (data, result) pairs → code.
+        values = [_read_ref(r, regs, ctx) for r in op.srcs]
+        if len(values) < 2 or len(values) % 2:
+            raise RegisterError("ABS wymaga par wejście/wyjście (parzysta liczba operandów)")
+        result = ctx.llm(_ABS_META + _example_blocks(values)).strip()
+        if not result:
+            raise RegisterError("LLM zwrócił pustą odpowiedź")
+        if "{1}" not in result:
+            # Model ignored the placeholder contract — salvage the
+            # instruction by appending the slot instead of failing.
+            result += "\n\n{1}"
+        ctx.last = result
+        idx = _ring_index(op.dst, regs)
+        regs.set_ring(idx, result)
+        return f"r{idx} ← ABS z {len(values) // 2} par — {preview(result)}"
 
     if op.op == "APL":
         code_ref, *data_refs = op.srcs

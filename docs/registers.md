@@ -45,6 +45,8 @@ leading word is tolerated, same as skill triggers.
 | `SHOW` | list non-empty | "pokaż rejestry" | "show registers" |
 | `APL` | run code over data → free | "zastosuj rejestr 3 do rejestru 1 [i 2]" / "zastosuj tłumacz do schowka" | "apply register 3 to register 1" / "apply fix grammar to register 0" |
 | `APL` | …overwrite data reg | "… w miejscu" | "… in place" |
+| `FEW` | pack (in, out) pairs → few-shot prompt (no LLM) | "zbuduj few shot z rejestrów 1 2 [3 4]" | "build examples from registers 1 2" |
+| `ABS` | induce instruction from (in, out) pairs (LLM) | "wyprowadź prompt z rejestrów 1 i 2" | "derive prompt from registers 1 2" |
 
 Spoken names normalize to kebab-case ("fix grammar" → `fix-grammar`), so
 they line up with skill names and library keys.
@@ -90,6 +92,37 @@ Iterate on a prompt in place:
     (edit r3 via clipboard: "skopiuj rejestr 3", edit, "rejestr 3 ze schowka"… full ring? "wyczyść rejestr 0" first)
     "zastosuj rejestr 3 do rejestru 1 w miejscu" — happy? overwrite r1
 
+## FEW and ABS — deriving prompts from data
+
+`APL` is application: `code + data → result`. These two are the reverse
+arrow, `data + result → code` — prompt authoring from material already
+in the machine:
+
+- **`FEW in1, out1[, in2, out2…]`** — deterministic few-shot packing.
+  Consecutive registers are (input, output) pairs; the result is the
+  examples verbatim, labelled `Wejście:`/`Wyjście:`, separated by `---`,
+  ending in an open `Wejście: {1}` slot. No LLM call — it's string
+  assembly, so nothing is lost or paraphrased. The output is immediately
+  `APL`-able and `STO`-able.
+- **`ABS in1, out1[, …]`** — induction. The pairs go into a fixed
+  meta-prompt asking the LLM for a single standalone instruction
+  containing `{1}`; the instruction lands in the lowest free register.
+  When the model drops the `{1}` contract, the slot is appended rather
+  than failing. Teach-by-demonstration: do a transformation by hand
+  once, `ABS`, inspect, `STO`.
+
+The canonical session — turn one manual correction into a reusable tool:
+
+    r1 ← the input you had          (MOV r1, %clip)
+    r2 ← the output you hand-wrote  (MOV r2, %clip)
+    ABS r1, r2                      → induced prompt in r0
+    APL r0, r3                      → test it on a fresh case
+    STO @mój-styl, r0               → it's a library entry now
+
+Odd operand counts are rejected at parse time ("potrzebuję par
+wejście/wyjście"). Voice forms take digit lists only — number words made
+the list boundary ambiguous.
+
 ## Web console — `/registers`
 
 Served by the FastAPI server ([`registers_ui.py`](../src/localai/registers_ui.py)
@@ -100,7 +133,8 @@ line (typed, with ↑/↓ history):
 
     MOV r2, %clip        SWP r1, r2         CAT r1, r2[, r3]
     STO @nazwa, r2       CLR r3 | CLR *     APL[!] kod, dane…
-    OUT r2 | PASTE r2    SHOW               SET r2 dowolny tekst
+    FEW we1, wy1[, …]    ABS we1, wy1[, …]  OUT r2 | PASTE r2
+    SHOW                 SET r2 dowolny tekst
 
 plus the full voice grammar ("zastosuj tłumacz do rejestru 1"). `SET` is
 console-only (direct literal write). `APL` runs through the server's real
@@ -144,9 +178,6 @@ without a voice command in between. `%last` is intentionally per-process:
 
 Planned second wave, in rough value order:
 
-- **`ABS dst, before, after`** — induce a reusable prompt from a worked
-  example ("here's the input and the output I wrote by hand; write the
-  instruction"). Teach-by-demonstration; the induced prompt is `STO`-able.
 - **`GEN dst, "…"`** — freeform generation from a spoken literal.
 - **`MAP` / `RED`** — per-line fan-out and fold over list registers.
 - **`VAR` / `JDG`** — n variants into n free registers; judge/merge two
