@@ -282,91 +282,121 @@ REGISTERS_HTML = """<!DOCTYPE html>
   }
 
   // ── opcode builder ───────────────────────────────────────────────────
-  // Each op declares its operand slots; picking targets (register rows,
-  // library chips, %clip/%last) fills them. The builder composes a plain
-  // console command and pushes it through run() — same path as typing.
+  // Each op declares operand slots. Slots fill in ANY order: a pick lands
+  // in the first unfilled slot that accepts the operand's kind — so
+  // "MOV → %clip → r2" works the same as "MOV → r2 → %clip". `accepts`
+  // mirrors exactly what the server-side parser allows in each position
+  // (readRef resolves rN / @name / %clip / %last everywhere data is read).
   var OPS = {
-    MOV: { desc: "kopiuj: najpierw cel, potem źródło", llm: false, slots: [
-      { label: "cel — kliknij rejestr (może być pusty)", accepts: ["reg"], allowEmpty: true },
-      { label: "źródło — rejestr / @nazwa / %clip / %last", accepts: ["reg", "lib", "pseudo"] }
-    ], auto: true },
+    MOV: { desc: "kopiuj: cel i źródło w dowolnej kolejności", llm: false, auto: true, slots: [
+      { key: "cel", label: "cel (rejestr, może być pusty)", accepts: ["reg"], allowEmpty: true },
+      { key: "źródło", label: "źródło (rejestr / @nazwa / %clip / %last)", accepts: ["reg", "lib", "pseudo"] }
+    ] },
     SET: { desc: "wpisz/wklej tekst prosto do rejestru", llm: false, slots: [
-      { label: "cel — kliknij rejestr", accepts: ["reg"], allowEmpty: true }
+      { key: "cel", label: "cel (rejestr)", accepts: ["reg"], allowEmpty: true }
     ], needsText: true },
-    APL: { desc: "wykonaj kod na danych (LLM) → wolny rejestr", llm: true, slots: [
-      { label: "kod — rejestr albo @nazwa z biblioteki", accepts: ["reg", "lib"] },
-      { label: "dane — rejestr / %clip / %last (można kilka)", accepts: ["reg", "pseudo"], variadic: true }
-    ], min: 2, inplace: true },
+    APL: { desc: "wykonaj kod na danych (LLM) → wolny rejestr", llm: true, inplace: true, slots: [
+      { key: "kod", label: "kod (rejestr / @nazwa)", accepts: ["reg", "lib"] },
+      { key: "dane", label: "dane (rejestr / @ / %clip / %last)", accepts: ["reg", "lib", "pseudo"], variadic: true, minItems: 1 }
+    ] },
     FEW: { desc: "pary (wejście, wyjście) → prompt few-shot, bez LLM", llm: false, slots: [
-      { label: null, accepts: ["reg"], variadic: true, pair: true }
-    ], min: 2, even: true },
+      { key: "pary", label: null, accepts: ["reg", "pseudo"], variadic: true, minItems: 2, pair: true }
+    ] },
     ABS: { desc: "pary (wejście, wyjście) → LLM wyprowadza instrukcję", llm: true, slots: [
-      { label: null, accepts: ["reg"], variadic: true, pair: true }
-    ], min: 2, even: true },
-    CAT: { desc: "sklej rejestry (pusta linia między) → wolny rejestr", llm: false, slots: [
-      { label: "rejestry po kolei (min. 2)", accepts: ["reg"], variadic: true }
-    ], min: 2 },
-    SWP: { desc: "zamień zawartość dwóch rejestrów", llm: false, slots: [
-      { label: "pierwszy rejestr", accepts: ["reg"] },
-      { label: "drugi rejestr", accepts: ["reg"] }
-    ], auto: true },
-    STO: { desc: "zapisz rejestr do biblioteki @ pod nazwą", llm: false, slots: [
-      { label: "źródło — kliknij rejestr", accepts: ["reg"] }
+      { key: "pary", label: null, accepts: ["reg", "pseudo"], variadic: true, minItems: 2, pair: true }
+    ] },
+    CAT: { desc: "sklej operandy (pusta linia między) → wolny rejestr", llm: false, slots: [
+      { key: "części", label: "operandy po kolei (min. 2: rejestr / @ / %)", accepts: ["reg", "lib", "pseudo"], variadic: true, minItems: 2 }
+    ] },
+    SWP: { desc: "zamień zawartość dwóch rejestrów", llm: false, auto: true, slots: [
+      { key: "a", label: "pierwszy rejestr", accepts: ["reg"], allowEmpty: true },
+      { key: "b", label: "drugi rejestr", accepts: ["reg"], allowEmpty: true }
+    ] },
+    STO: { desc: "zapisz do biblioteki @ pod nazwą", llm: false, slots: [
+      { key: "źródło", label: "źródło (rejestr / @ / %clip / %last)", accepts: ["reg", "lib", "pseudo"] }
     ], needsName: true },
-    OUT: { desc: "skopiuj do schowka macOS", llm: false, slots: [
-      { label: "źródło — rejestr albo @nazwa", accepts: ["reg", "lib"] }
-    ], auto: true },
-    CLR: { desc: "wyczyść rejestr (Uruchom bez wyboru = wszystkie)", llm: false, slots: [
-      { label: "rejestr — albo od razu Uruchom (wyczyści wszystkie)", accepts: ["reg"], allowEmpty: true }
-    ], auto: true, allowRunEmpty: true },
+    OUT: { desc: "skopiuj do schowka macOS", llm: false, auto: true, slots: [
+      { key: "źródło", label: "źródło (rejestr / @nazwa / %last)", accepts: ["reg", "lib", "pseudo"] }
+    ] },
+    CLR: { desc: "wyczyść rejestr (Uruchom bez wyboru = wszystkie)", llm: false, auto: true, allowRunEmpty: true, slots: [
+      { key: "rejestr", label: "rejestr — albo Uruchom = wszystkie", accepts: ["reg"], allowEmpty: true, optional: true }
+    ] },
     SHOW: { desc: "wypisz niepuste rejestry w konsoli", llm: false, slots: [], immediate: true }
   };
   var OP_ORDER = ["MOV", "SET", "APL", "FEW", "ABS", "CAT", "SWP", "STO", "OUT", "CLR", "SHOW"];
-  var builder = null; // {op, operands: [], name: "", text: "", inplace: false}
+  // builder.filled mirrors OPS[op].slots: a ref-or-null per fixed slot,
+  // an array for the (at most one, always last) variadic slot.
+  var builder = null; // {op, filled: [...], name, text, inplace}
 
-  function currentSlot() {
-    if (!builder) return null;
-    var def = OPS[builder.op], n = builder.operands.length;
-    if (n < def.slots.length) return def.slots[n];
-    var last = def.slots[def.slots.length - 1];
-    return last && last.variadic ? last : null;
+  function slotIndexFor(kind, isEmptyReg) {
+    if (!builder) return -1;
+    var slots = OPS[builder.op].slots;
+    for (var s = 0; s < slots.length; s++) {
+      var slot = slots[s];
+      if (!slot.variadic && builder.filled[s] !== null) continue;
+      if (slot.accepts.indexOf(kind) === -1) continue;
+      if (kind === "reg" && isEmptyReg && !slot.allowEmpty) continue;
+      return s;
+    }
+    return -1;
   }
-  function slotAccepts(kind) {
-    var s = currentSlot();
-    return !!(s && s.accepts.indexOf(kind) !== -1);
+  function pickableKind(kind, isEmptyReg) {
+    return slotIndexFor(kind, !!isEmptyReg) !== -1;
   }
-  function slotAllowsEmptyReg() {
-    var s = currentSlot();
-    return !!(s && s.allowEmpty);
+  function allFixedFilled() {
+    var slots = OPS[builder.op].slots;
+    for (var s = 0; s < slots.length; s++) {
+      if (!slots[s].variadic && builder.filled[s] === null) return false;
+    }
+    return true;
   }
   function canRun() {
     if (!builder) return false;
-    var def = OPS[builder.op], n = builder.operands.length;
-    if (def.needsName) return n >= 1 && normName(builder.name).length > 0;
-    if (def.needsText) return n >= 1 && builder.text.trim().length > 0;
-    if (def.even) return n >= (def.min || 2) && n % 2 === 0;
-    if (def.min) return n >= def.min;
-    if (def.allowRunEmpty) return true;
-    return n >= def.slots.length;
+    var def = OPS[builder.op];
+    if (def.needsName && !normName(builder.name)) return false;
+    if (def.needsText && !builder.text.trim()) return false;
+    for (var s = 0; s < def.slots.length; s++) {
+      var slot = def.slots[s], v = builder.filled[s];
+      if (slot.variadic) {
+        if (v.length < (slot.minItems || 0)) return false;
+        if (slot.pair && v.length % 2 !== 0) return false;
+      } else if (v === null && !slot.optional) {
+        return false;
+      }
+    }
+    return true;
+  }
+  function operandTokens() {
+    var out = [];
+    OPS[builder.op].slots.forEach(function (slot, s) {
+      var v = builder.filled[s];
+      if (slot.variadic) v.forEach(function (ref) { out.push(ref); });
+      else if (v !== null) out.push(v);
+      else if (!slot.optional) out.push("\\u2026");
+    });
+    return out;
   }
   function composed() {
-    var def = OPS[builder.op];
     if (builder.op === "STO") {
-      return "STO @" + (normName(builder.name) || "\\u2026") + ", " + (builder.operands[0] || "\\u2026");
+      return "STO @" + (normName(builder.name) || "\\u2026") + ", " + (builder.filled[0] || "\\u2026");
     }
     if (builder.op === "SET") {
-      return "SET " + (builder.operands[0] || "\\u2026") + " " + (builder.text || "\\u2026");
+      return "SET " + (builder.filled[0] || "\\u2026") + " " + (builder.text || "\\u2026");
     }
     if (builder.op === "CLR") {
-      return builder.operands.length ? "CLR " + builder.operands[0] : "CLR *";
+      return builder.filled[0] !== null ? "CLR " + builder.filled[0] : "CLR *";
     }
-    var head = builder.op + (builder.inplace ? "!" : "");
-    return head + " " + (builder.operands.length ? builder.operands.join(", ") : "\\u2026");
+    var toks = operandTokens();
+    return builder.op + (builder.inplace ? "!" : "") + (toks.length ? " " + toks.join(", ") : "");
   }
   function startOp(op) {
     var def = OPS[op];
     if (def.immediate) { cancelBuilder(); run(op); return; }
-    builder = { op: op, operands: [], name: "", text: "", inplace: false };
+    builder = {
+      op: op,
+      filled: def.slots.map(function (s) { return s.variadic ? [] : null; }),
+      name: "", text: "", inplace: false
+    };
     renderBuilder();
     render();
   }
@@ -375,11 +405,15 @@ REGISTERS_HTML = """<!DOCTYPE html>
     renderBuilder();
     render();
   }
-  function pick(ref, kind) {
-    if (!builder || !slotAccepts(kind)) return false;
-    builder.operands.push(ref);
+  function pick(ref, kind, isEmptyReg) {
+    if (!builder) return false;
+    var s = slotIndexFor(kind, !!isEmptyReg);
+    if (s === -1) return false;
+    var slot = OPS[builder.op].slots[s];
+    if (slot.variadic) builder.filled[s].push(ref);
+    else builder.filled[s] = ref;
     var def = OPS[builder.op];
-    if (def.auto && !def.needsText && !def.needsName && currentSlot() === null) {
+    if (def.auto && !def.needsName && !def.needsText && allFixedFilled()) {
       doRun();
       return true;
     }
@@ -406,32 +440,46 @@ REGISTERS_HTML = """<!DOCTYPE html>
     bop.textContent = builder.op + (builder.inplace ? "!" : "");
     builderEl.appendChild(bop);
 
-    builder.operands.forEach(function (ref, i) {
+    function operandChip(ref, onRemove) {
       var chip = document.createElement("button");
       chip.type = "button";
       chip.className = "opnd";
-      chip.title = "usuń ten i kolejne operandy";
+      chip.title = "usuń ten operand";
       chip.textContent = ref + " \\u00D7";
-      chip.addEventListener("click", function () {
-        builder.operands = builder.operands.slice(0, i);
-        renderBuilder(); render();
-      });
-      builderEl.appendChild(chip);
-    });
-
-    var slot = currentSlot();
-    if (slot) {
-      var hint = document.createElement("span");
-      hint.className = "slot-hint";
-      if (slot.pair) {
-        var n = builder.operands.length;
-        hint.textContent = "kliknij " + (n % 2 === 0 ? "WEJŚCIE" : "WYJŚCIE") +
-          " pary " + (Math.floor(n / 2) + 1) + " (rejestr)";
-      } else {
-        hint.textContent = slot.label;
-      }
-      builderEl.appendChild(hint);
+      chip.addEventListener("click", function () { onRemove(); renderBuilder(); render(); });
+      return chip;
     }
+    // One visual per slot, in slot order: a removable chip when filled,
+    // a labelled placeholder when not. Variadic slots list their items
+    // plus a "+ …" placeholder for the next pick.
+    def.slots.forEach(function (slot, s) {
+      var v = builder.filled[s];
+      if (slot.variadic) {
+        v.forEach(function (ref, i) {
+          builderEl.appendChild(operandChip(ref, function () {
+            builder.filled[s].splice(i, 1);
+          }));
+        });
+        var hint = document.createElement("span");
+        hint.className = "slot-hint";
+        if (slot.pair) {
+          hint.textContent = "+ kliknij " + (v.length % 2 === 0 ? "WEJŚCIE" : "WYJŚCIE") +
+            " pary " + (Math.floor(v.length / 2) + 1);
+        } else {
+          hint.textContent = "+ " + slot.label;
+        }
+        builderEl.appendChild(hint);
+      } else if (v !== null) {
+        builderEl.appendChild(operandChip(v, function () {
+          builder.filled[s] = null;
+        }));
+      } else {
+        var ph = document.createElement("span");
+        ph.className = "slot-hint";
+        ph.textContent = "[" + (slot.label || slot.key) + "]";
+        builderEl.appendChild(ph);
+      }
+    });
 
     if (def.inplace) {
       var lab = document.createElement("label");
@@ -486,9 +534,9 @@ REGISTERS_HTML = """<!DOCTYPE html>
       ta.value = builder.text;
       ta.addEventListener("input", function () { builder.text = ta.value; refreshRunState(); });
       builderEl.appendChild(ta);
-      if (builder.operands.length) ta.focus();
+      if (builder.filled[0] !== null) ta.focus();
     }
-    if (def.needsName && builder.operands.length) {
+    if (def.needsName && builder.filled[0] !== null) {
       var nameInput = builderEl.querySelector(".bname");
       if (nameInput) nameInput.focus();
     }
@@ -531,16 +579,15 @@ REGISTERS_HTML = """<!DOCTYPE html>
   function render() {
     var rf = document.getElementById("regfile");
     rf.innerHTML = "";
-    var pickReg = !!builder && slotAccepts("reg");
-    var pickEmptyOk = slotAllowsEmptyReg();
+    var building = !!builder;
     lastState.ring.forEach(function (v, i) {
       var empty = !v.trim();
       var row = document.createElement("button");
       row.type = "button";
-      var pickableRow = pickReg && (!empty || pickEmptyOk);
+      var pickableRow = building && pickableKind("reg", empty);
       row.className = "reg-row" + (empty ? " empty" : "") +
         (pickableRow ? " pickable" : "") +
-        (pickReg && !pickableRow ? " unpickable" : "");
+        (building && !pickableRow ? " unpickable" : "");
       row.innerHTML =
         '<span class="reg-name">r' + i + "</span>" +
         '<span class="reg-kind' + (looksLikeCode(v) ? " code" : "") + '">' +
@@ -548,7 +595,7 @@ REGISTERS_HTML = """<!DOCTYPE html>
         '<span class="reg-len">' + (empty ? "" : v.length + " zn.") + "</span>" +
         '<span class="reg-preview">' + (empty ? "&mdash;" : esc(previewText(v, 46))) + "</span>";
       row.addEventListener("click", function () {
-        if (pick("r" + i, "reg")) return;
+        if (pick("r" + i, "reg", empty)) return;
         if (empty) return;
         openDetail = openDetail === i ? -1 : i;
         render();
@@ -582,15 +629,16 @@ REGISTERS_HTML = """<!DOCTYPE html>
     lib.innerHTML = "";
     var named = lastState.named || {};
     var skills = lastState.skills || {};
-    var pickLib = !!builder && slotAccepts("lib");
+    var pickLib = building && pickableKind("lib", false);
     function addChip(name, body, extraClass, label) {
       var chip = document.createElement("button");
       chip.type = "button";
-      chip.className = "chip" + (extraClass ? " " + extraClass : "") + (pickLib ? " pickable" : "");
+      chip.className = "chip" + (extraClass ? " " + extraClass : "") +
+        (pickLib ? " pickable" : "") + (building && !pickLib ? " unpickable" : "");
       chip.innerHTML = '<span class="at">@</span>' + esc(name);
       chip.title = body;
       chip.addEventListener("click", function () {
-        if (pick("@" + name, "lib")) return;
+        if (pick("@" + name, "lib", false)) return;
         append("info", label + ":");
         dumpPre(body);
         gap();
@@ -610,7 +658,7 @@ REGISTERS_HTML = """<!DOCTYPE html>
 
     var pseudo = document.getElementById("pseudo");
     pseudo.innerHTML = "";
-    var pickPseudo = !!builder && slotAccepts("pseudo");
+    var pickPseudo = building && pickableKind("pseudo", false);
     [
       ["%clip", lastState.clip_preview, "(pusty schowek)"],
       ["%last", lastState.last_preview, "(brak wyniku)"]
@@ -619,9 +667,10 @@ REGISTERS_HTML = """<!DOCTYPE html>
       rowEl.className = "pseudo-row";
       var chip = document.createElement("button");
       chip.type = "button";
-      chip.className = "chip" + (pickPseudo ? " pickable" : "");
+      chip.className = "chip" + (pickPseudo ? " pickable" : "") +
+        (building && !pickPseudo ? " unpickable" : "");
       chip.textContent = spec[0];
-      chip.addEventListener("click", function () { pick(spec[0], "pseudo"); });
+      chip.addEventListener("click", function () { pick(spec[0], "pseudo", false); });
       var prev = document.createElement("span");
       prev.className = "prev" + (spec[1] ? "" : " empty");
       prev.textContent = spec[1] || spec[2];
