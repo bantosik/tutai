@@ -17,7 +17,7 @@ Registers**) — see below.
 | Register | Role | Lifetime |
 |---|---|---|
 | `r0`–`r7` | working set; results allocate into the **lowest free** slot | `~/.local/share/localai/registers.json`, survives restarts |
-| `@name` | named library (saved prompts and snippets) | same JSON; on *read*, misses fall back to SKILL.md bodies (`@translate` works) |
+| `@name` | named library (saved prompts and snippets) | same JSON; on *read*, misses fall back to `kind: llm` SKILL.md bodies (`@translate` works; saved names shadow skills). The web console lists both — solid chips are saved, dashed chips are skills |
 | `%clip` | live system clipboard | read-only |
 | `%last` | result of the previous `APL` | transient, not persisted |
 
@@ -113,7 +113,7 @@ Endpoints:
 | Endpoint | What |
 |---|---|
 | `GET /registers` | the console page |
-| `GET /registers/state` | `{ring, named, clip_preview, last_preview}` — UI polls every 2.5s |
+| `GET /registers/state` | `{ring, named, skills, clip_preview, last_preview}` — UI polls every 2.5s |
 | `POST /registers/exec` | `{command}` → `{ok, op, status, prompt?, duration_ms}` or `{ok: false, error}` |
 
 ### Cross-process state

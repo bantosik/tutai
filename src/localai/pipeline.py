@@ -892,9 +892,12 @@ class Pipeline:
     def _skill_body(self, name: str) -> str | None:
         """@name fallback for register reads: named library misses resolve
         against the skill registry, so `APL @translate …` reuses SKILL.md
-        prompt bodies directly."""
+        prompt bodies directly. Restricted to kind:llm — only those bodies
+        are prompts; note/dictation/shell bodies are docs."""
         skill = self._skills.get(name)
-        return skill.body if skill is not None else None
+        if skill is None or skill.kind != "llm":
+            return None
+        return skill.body
 
     def _handle_subprocess_skill(
         self,

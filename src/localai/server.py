@@ -1416,10 +1416,21 @@ async def registers_state() -> dict[str, Any]:
     m = _models_or_500()
     ring = m.registers.snapshot()
     named = {n: m.registers.get_named(n) or "" for n in m.registers.named_names()}
+    # kind:llm skill bodies are usable as code registers via the @name
+    # fallback — list them so the library shows what's actually callable,
+    # not just what the user STO'd. Saved named registers shadow skills
+    # of the same name (the UI renders shadowed skills as overridden).
+    skills: dict[str, str] = {}
+    if m.skills is not None:
+        for n in m.skills.names():
+            s = m.skills.get(n)
+            if s is not None and s.is_active and s.kind == "llm":
+                skills[n] = s.body
     clip = _reg_pbpaste()
     return {
         "ring": ring,
         "named": named,
+        "skills": skills,
         "clip_preview": reg_preview(clip, 80) if clip.strip() else "",
         "last_preview": reg_preview(m.register_last, 80) if m.register_last.strip() else "",
     }
@@ -1473,10 +1484,14 @@ async def registers_exec(req: RegisterExecRequest) -> dict[str, Any]:
                 )
 
         def _skill_body(name: str) -> str | None:
+            # Only kind:llm bodies are prompts; note/dictation/shell
+            # bodies are docs and would be nonsense as APL code.
             if m.skills is None:
                 return None
             skill = m.skills.get(name)
-            return skill.body if skill is not None else None
+            if skill is None or skill.kind != "llm":
+                return None
+            return skill.body
 
         ctx = ExecContext(
             clipboard_read=_reg_pbpaste,

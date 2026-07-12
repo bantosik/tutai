@@ -101,6 +101,8 @@ REGISTERS_HTML = """<!DOCTYPE html>
   }
   .chip:hover { border-color: var(--accent); }
   .chip .at { color: var(--accent); }
+  .chip.skill { border-style: dashed; background: transparent; color: var(--ink-dim); }
+  .chip.skill .at { color: var(--ink-faint); }
 
   .clip-body { padding: 10px 12px; font-family: var(--mono); font-size: 12px; color: var(--ink-dim); }
   .clip-body .empty { color: var(--ink-faint); }
@@ -155,7 +157,7 @@ REGISTERS_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="panel">
-        <div class="panel-head"><h2>@ Library</h2><span class="hint">klik = podgląd w konsoli</span></div>
+        <div class="panel-head"><h2>@ Library</h2><span class="hint">pełne = zapisane (STO) · przerywane = skill</span></div>
         <div class="lib" id="library"></div>
       </div>
 
@@ -187,7 +189,7 @@ REGISTERS_HTML = """<!DOCTYPE html>
   var logEl = document.getElementById("log");
   var cin = document.getElementById("cin");
   var history = [], histPos = 0;
-  var lastState = { ring: [], named: {}, clip_preview: "", last_preview: "" };
+  var lastState = { ring: [], named: {}, skills: {}, clip_preview: "", last_preview: "" };
   var openDetail = -1;
 
   function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
@@ -263,23 +265,32 @@ REGISTERS_HTML = """<!DOCTYPE html>
 
     var lib = document.getElementById("library");
     lib.innerHTML = "";
-    var names = Object.keys(lastState.named).sort();
-    if (!names.length) {
-      lib.innerHTML = '<span class="none">pusto \\u2014 \\u201Ezapisz rejestr N jako nazwa\\u201D / STO @nazwa, rN (skille dzia\\u0142aj\\u0105 przez fallback)</span>';
-    } else {
-      names.forEach(function (n) {
-        var chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "chip";
-        chip.innerHTML = '<span class="at">@</span>' + esc(n);
-        chip.title = lastState.named[n];
-        chip.addEventListener("click", function () {
-          append("info", "@" + esc(n) + ":");
-          dumpPre(lastState.named[n]);
-          gap();
-        });
-        lib.appendChild(chip);
+    var named = lastState.named || {};
+    var skills = lastState.skills || {};
+    function addChip(name, body, extraClass, label) {
+      var chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip" + (extraClass ? " " + extraClass : "");
+      chip.innerHTML = '<span class="at">@</span>' + esc(name);
+      chip.title = body;
+      chip.addEventListener("click", function () {
+        append("info", label + ":");
+        dumpPre(body);
+        gap();
       });
+      lib.appendChild(chip);
+    }
+    Object.keys(named).sort().forEach(function (n) {
+      addChip(n, named[n], "", "@" + esc(n) + " (zapisany)");
+    });
+    // kind:llm skills — callable through the same @name fallback. A saved
+    // named register shadows the skill of the same name, so skip those.
+    Object.keys(skills).sort().forEach(function (n) {
+      if (Object.prototype.hasOwnProperty.call(named, n)) return;
+      addChip(n, skills[n], "skill", "@" + esc(n) + " (skill \\u2014 SKILL.md)");
+    });
+    if (!lib.childNodes.length) {
+      lib.innerHTML = '<span class="none">pusto \\u2014 \\u201Ezapisz rejestr N jako nazwa\\u201D / STO @nazwa, rN</span>';
     }
 
     var pseudo = document.getElementById("pseudo");
