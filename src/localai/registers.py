@@ -201,6 +201,18 @@ class RegisterFile:
             self._named[name] = value
             self._mutated()
 
+    def delete_named(self, name: str) -> bool:
+        """Remove a saved library entry. Returns False when absent (the
+        name may still resolve as a skill — those live in SKILL.md files
+        and aren't deletable here)."""
+        with self._lock:
+            self._sync()
+            if name not in self._named:
+                return False
+            del self._named[name]
+            self._mutated()
+            return True
+
     def free_index(self) -> int:
         """Lowest empty ring slot. Raises when the ring is full — explicit
         beats silently clobbering something the user staged."""
@@ -562,10 +574,17 @@ def parse_asm(text: str) -> RegisterOp | None:
     if mnemonic == "SHOW":
         return RegisterOp(op="SHOW", raw=text)
     if mnemonic == "SET":
-        sm = re.match(r"^(r[0-7])\s+(.+)$", rest, re.IGNORECASE | re.DOTALL)
+        # SET rN tekst… (ring) or SET @nazwa tekst… (named library —
+        # this is how the web console's inline editor persists edits).
+        sm = re.match(r"^(r[0-7]|@\S+)\s+(.+)$", rest, re.IGNORECASE | re.DOTALL)
         if sm is None:
-            raise RegisterError("składnia: SET rN tekst…")
-        return RegisterOp(op="SET", dst=sm.group(1).lower(), name=sm.group(2), raw=text)
+            raise RegisterError("składnia: SET rN tekst… / SET @nazwa tekst…")
+        dst_tok = sm.group(1)
+        if dst_tok.startswith("@"):
+            dst = "@" + _norm_name(dst_tok[1:])
+        else:
+            dst = dst_tok.lower()
+        return RegisterOp(op="SET", dst=dst, name=sm.group(2), raw=text)
     if mnemonic == "CLR":
         if rest in ("", "*"):
             return RegisterOp(op="CLR", dst=None, raw=text)
@@ -770,14 +789,27 @@ def execute(op: RegisterOp, regs: RegisterFile, ctx: ExecContext) -> str:
 
     if op.op == "SET":
         # Console-only: direct literal write (op.name carries the text).
+        # Ring register or named-library entry, by dst prefix.
+        text_val = op.name or ""
+        if op.dst is not None and op.dst.startswith("@"):
+            if not text_val.strip():
+                raise RegisterError("pusty tekst — do usunięcia użyj CLR @nazwa")
+            regs.set_named(op.dst[1:], text_val)
+            return f"@{op.dst[1:]} ← (set) ({len(text_val)} zn.)"
         idx = _ring_index(op.dst, regs)
-        regs.set_ring(idx, op.name or "")
-        return f"r{idx} ← (set) ({len(op.name or '')} zn.)"
+        regs.set_ring(idx, text_val)
+        return f"r{idx} ← (set) ({len(text_val)} zn.)"
 
     if op.op == "CLR":
         if op.dst is None:
             regs.clear()
             return "wyczyszczono r0–r7"
+        if op.dst.startswith("@"):
+            if regs.delete_named(op.dst[1:]):
+                return f"usunięto @{op.dst[1:]}"
+            raise RegisterError(
+                f"brak zapisanego @{op.dst[1:]} (skille edytuje się w plikach SKILL.md)"
+            )
         idx = _ring_index(op.dst, regs)
         regs.clear(idx)
         return f"wyczyszczono r{idx}"

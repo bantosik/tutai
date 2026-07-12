@@ -137,10 +137,24 @@ line (typed, with ↑/↓ history):
     SHOW                 SET r2 dowolny tekst
 
 plus the full voice grammar ("zastosuj tłumacz do rejestru 1"). `SET` is
-console-only (direct literal write). `APL` runs through the server's real
-LLM, and the console prints the rendered prompt before the result — the
-whole point is seeing exactly what prompt your composition produced.
-`PASTE` degrades to copy from the web (no cursor to paste at).
+console-only (direct literal write); `SET @nazwa tekst…` writes a named
+library entry (name is a single token, unlike `STO`'s spoken tail), and
+`CLR @nazwa` deletes one — skills can't be deleted here (they're files),
+but a saved entry of the same name shadows them and deleting it
+un-shadows. `APL` runs through the server's real LLM, and the console
+prints the rendered prompt before the result — the whole point is seeing
+exactly what prompt your composition produced. `PASTE` degrades to copy
+from the web (no cursor to paste at).
+
+### Inline editing
+
+Every register detail (click a row) and library detail (click a chip)
+has **Edytuj** — a textarea in place, ⌘⏎ saves, Esc cancels. Saves go
+through the console as `SET rN …` / `SET @nazwa …`, so edits are logged
+and replayable like any other op. Editing a *skill* chip saves a named
+copy that shadows the skill (the SKILL.md file is untouched); **Usuń**
+on a saved entry un-shadows it. The state poll skips re-rendering while
+an editor is open so it can't eat your cursor.
 
 ### Opcode builder
 

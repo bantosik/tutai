@@ -93,7 +93,18 @@ REGISTERS_HTML = """<!DOCTYPE html>
     margin: 0 0 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap;
     word-break: break-word; max-height: 180px; overflow: auto;
   }
-  .row-actions { display: flex; gap: 8px; }
+  .row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .edit-ta {
+    width: 100%; min-height: 110px; resize: vertical; font-family: var(--mono);
+    font-size: 12px; border: 1px solid var(--accent); border-radius: 5px;
+    background: var(--panel); color: var(--ink); padding: 6px 8px; margin-bottom: 8px;
+  }
+  .badge {
+    font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--ink-faint); border: 1px solid var(--line); border-radius: 4px;
+    padding: 1px 6px; margin-left: auto;
+  }
+  .edit-note { font-size: 11px; color: var(--ink-dim); margin-bottom: 6px; }
   button.small {
     font-size: 11.5px; padding: 3px 10px; border-radius: 5px;
     border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer;
@@ -216,8 +227,9 @@ REGISTERS_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="panel">
-        <div class="panel-head"><h2>@ Library</h2><span class="hint">pełne = zapisane (STO) · przerywane = skill</span></div>
+        <div class="panel-head"><h2>@ Library</h2><span class="hint">pełne = zapisane (STO) · przerywane = skill · klik = podgląd/edycja</span></div>
         <div class="lib" id="library"></div>
+        <div id="libdetail"></div>
       </div>
 
       <div class="panel">
@@ -253,6 +265,8 @@ REGISTERS_HTML = """<!DOCTYPE html>
   var history = [], histPos = 0;
   var lastState = { ring: [], named: {}, skills: {}, clip_preview: "", last_preview: "" };
   var openDetail = -1;
+  var openLib = null;          // name of the library entry whose detail is open
+  var editState = null;        // {kind: "reg"|"lib", id, value} — inline editor
 
   function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
   function previewText(text, limit) {
@@ -564,15 +578,77 @@ REGISTERS_HTML = """<!DOCTYPE html>
   });
 
   document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape" && builder) { cancelBuilder(); ev.preventDefault(); }
+    if (ev.key !== "Escape") return;
+    if (editState) { abortEdit(); ev.preventDefault(); }
+    else if (builder) { cancelBuilder(); ev.preventDefault(); }
   });
+
+  // ── inline editor (registers + library) ──────────────────────────────
+  // Edits persist through the console as SET commands — same path, same
+  // log, so an edit is as replayable as anything typed.
+  function beginEdit(kind, id, initial) {
+    editState = { kind: kind, id: id, value: initial };
+    render();
+  }
+  function abortEdit() {
+    editState = null;
+    render();
+  }
+  function commitEdit() {
+    if (!editState || !editState.value.trim()) return;
+    var cmd = editState.kind === "reg"
+      ? "SET r" + editState.id + " " + editState.value
+      : "SET @" + editState.id + " " + editState.value;
+    editState = null;
+    run(cmd);
+  }
+  function editorBlock(container, note) {
+    if (note) {
+      var n = document.createElement("div");
+      n.className = "edit-note";
+      n.textContent = note;
+      container.appendChild(n);
+    }
+    var ta = document.createElement("textarea");
+    ta.className = "edit-ta";
+    ta.value = editState.value;
+    ta.addEventListener("input", function () {
+      editState.value = ta.value;
+      var sb = document.getElementById("esave");
+      if (sb) sb.disabled = !ta.value.trim();
+    });
+    ta.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { commitEdit(); ev.preventDefault(); }
+      ev.stopPropagation();
+      if (ev.key === "Escape") abortEdit();
+    });
+    container.appendChild(ta);
+    var actions = document.createElement("div");
+    actions.className = "row-actions";
+    var save = document.createElement("button");
+    save.className = "small run";
+    save.id = "esave";
+    save.textContent = "Zapisz (\\u2318\\u23CE)";
+    save.disabled = !editState.value.trim();
+    save.addEventListener("click", commitEdit);
+    var cancel = document.createElement("button");
+    cancel.className = "small";
+    cancel.textContent = "Anuluj (Esc)";
+    cancel.addEventListener("click", abortEdit);
+    actions.appendChild(save);
+    actions.appendChild(cancel);
+    container.appendChild(actions);
+    setTimeout(function () { ta.focus(); }, 0);
+  }
 
   // ── state polling ────────────────────────────────────────────────────
   async function refresh() {
     try {
       var r = await fetch("/registers/state");
       lastState = await r.json();
-      render();
+      // Don't re-render mid-edit: the poll would recreate the textarea
+      // and eat cursor position/focus. State lands on the next render.
+      if (!editState) render();
     } catch (e) { /* server briefly away — next poll retries */ }
   }
 
@@ -604,23 +680,35 @@ REGISTERS_HTML = """<!DOCTYPE html>
       if (openDetail === i && !empty && !builder) {
         var det = document.createElement("div");
         det.className = "reg-detail";
-        var pre = document.createElement("pre");
-        pre.textContent = v;
-        det.appendChild(pre);
-        var actions = document.createElement("div");
-        actions.className = "row-actions";
-        [["Kopiuj (OUT r" + i + ")", "OUT r" + i], ["Wyczyść", "CLR r" + i]].forEach(function (spec) {
-          var b = document.createElement("button");
-          b.className = "small";
-          b.textContent = spec[0];
-          b.addEventListener("click", function (ev) {
+        if (editState && editState.kind === "reg" && editState.id === i) {
+          editorBlock(det, null);
+        } else {
+          var pre = document.createElement("pre");
+          pre.textContent = v;
+          det.appendChild(pre);
+          var actions = document.createElement("div");
+          actions.className = "row-actions";
+          var eb = document.createElement("button");
+          eb.className = "small";
+          eb.textContent = "Edytuj";
+          eb.addEventListener("click", function (ev) {
             ev.stopPropagation();
-            if (spec[1].indexOf("CLR") === 0) openDetail = -1;
-            run(spec[1]);
+            beginEdit("reg", i, v);
           });
-          actions.appendChild(b);
-        });
-        det.appendChild(actions);
+          actions.appendChild(eb);
+          [["Kopiuj (OUT r" + i + ")", "OUT r" + i], ["Wyczyść", "CLR r" + i]].forEach(function (spec) {
+            var b = document.createElement("button");
+            b.className = "small";
+            b.textContent = spec[0];
+            b.addEventListener("click", function (ev) {
+              ev.stopPropagation();
+              if (spec[1].indexOf("CLR") === 0) openDetail = -1;
+              run(spec[1]);
+            });
+            actions.appendChild(b);
+          });
+          det.appendChild(actions);
+        }
         rf.appendChild(det);
       }
     });
@@ -630,7 +718,7 @@ REGISTERS_HTML = """<!DOCTYPE html>
     var named = lastState.named || {};
     var skills = lastState.skills || {};
     var pickLib = building && pickableKind("lib", false);
-    function addChip(name, body, extraClass, label) {
+    function addChip(name, body, extraClass) {
       var chip = document.createElement("button");
       chip.type = "button";
       chip.className = "chip" + (extraClass ? " " + extraClass : "") +
@@ -639,21 +727,84 @@ REGISTERS_HTML = """<!DOCTYPE html>
       chip.title = body;
       chip.addEventListener("click", function () {
         if (pick("@" + name, "lib", false)) return;
-        append("info", label + ":");
-        dumpPre(body);
-        gap();
+        openLib = openLib === name ? null : name;
+        if (!(editState && editState.kind === "lib" && editState.id === openLib)) editState = null;
+        render();
       });
       lib.appendChild(chip);
     }
-    Object.keys(named).sort().forEach(function (n) {
-      addChip(n, named[n], "", "@" + esc(n) + " (zapisany)");
-    });
+    Object.keys(named).sort().forEach(function (n) { addChip(n, named[n], ""); });
     Object.keys(skills).sort().forEach(function (n) {
       if (Object.prototype.hasOwnProperty.call(named, n)) return;
-      addChip(n, skills[n], "skill", "@" + esc(n) + " (skill \\u2014 SKILL.md)");
+      addChip(n, skills[n], "skill");
     });
     if (!lib.childNodes.length) {
       lib.innerHTML = '<span class="none">pusto \\u2014 STO / \\u201Ezapisz rejestr N jako nazwa\\u201D</span>';
+    }
+
+    // library detail: preview / inline edit / delete for the open entry
+    var libDet = document.getElementById("libdetail");
+    libDet.innerHTML = "";
+    if (openLib && !Object.prototype.hasOwnProperty.call(named, openLib) &&
+        !Object.prototype.hasOwnProperty.call(skills, openLib)) {
+      openLib = null;  // deleted or renamed since
+    }
+    if (openLib && !building) {
+      var isSaved = Object.prototype.hasOwnProperty.call(named, openLib);
+      var body = isSaved ? named[openLib] : skills[openLib];
+      var det = document.createElement("div");
+      det.className = "reg-detail";
+      if (editState && editState.kind === "lib" && editState.id === openLib) {
+        editorBlock(det, isSaved ? null :
+          "to skill (SKILL.md) \\u2014 zapis utworzy kopi\\u0119 @" + openLib +
+          ", kt\\u00F3ra go przes\\u0142oni; plik zostaje bez zmian");
+      } else {
+        var head = document.createElement("div");
+        head.className = "row-actions";
+        var title = document.createElement("span");
+        title.style.fontFamily = "var(--mono)";
+        title.innerHTML = '<span style="color: var(--accent)">@</span>' + esc(openLib);
+        var badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = isSaved ? "zapisany" : "skill";
+        head.appendChild(title);
+        head.appendChild(badge);
+        det.appendChild(head);
+        var pre = document.createElement("pre");
+        pre.style.marginTop = "8px";
+        pre.textContent = body;
+        det.appendChild(pre);
+        var actions = document.createElement("div");
+        actions.className = "row-actions";
+        var eb = document.createElement("button");
+        eb.className = "small";
+        eb.textContent = "Edytuj";
+        eb.addEventListener("click", function () { beginEdit("lib", openLib, body); });
+        actions.appendChild(eb);
+        var cb = document.createElement("button");
+        cb.className = "small";
+        cb.textContent = "Kopiuj (OUT @" + openLib + ")";
+        cb.addEventListener("click", function () { run("OUT @" + openLib); });
+        actions.appendChild(cb);
+        if (isSaved) {
+          var db = document.createElement("button");
+          db.className = "small";
+          db.textContent = "Usu\\u0144";
+          db.addEventListener("click", function () {
+            var n = openLib;
+            openLib = null;
+            run("CLR @" + n);
+          });
+          actions.appendChild(db);
+        }
+        var xb = document.createElement("button");
+        xb.className = "small";
+        xb.textContent = "Zamknij";
+        xb.addEventListener("click", function () { openLib = null; render(); });
+        actions.appendChild(xb);
+        det.appendChild(actions);
+      }
+      libDet.appendChild(det);
     }
 
     var pseudo = document.getElementById("pseudo");
@@ -696,8 +847,9 @@ REGISTERS_HTML = """<!DOCTYPE html>
     ["STO @nazwa, r2", "\\u201Ezapisz rejestr 2 jako nazwa\\u201D"],
     ["OUT r2 / PASTE r2", "\\u201Eskopiuj rejestr 2\\u201D / \\u201Ewklej rejestr 2\\u201D (z web = kopiuje, \\u2318V r\\u0119cznie)"],
     ["CLR r3 / CLR *", "\\u201Ewyczy\\u015B\\u0107 rejestr 3\\u201D / \\u201Ewyczy\\u015B\\u0107 rejestry\\u201D"],
+    ["CLR @nazwa", "(tylko konsola) usu\\u0144 zapisany prompt z biblioteki"],
     ["SHOW", "\\u201Epoka\\u017C rejestry\\u201D"],
-    ["SET r2 tekst\\u2026", "(tylko konsola) bezpo\\u015Bredni zapis do rejestru"]
+    ["SET r2 tekst\\u2026 / SET @nazwa tekst\\u2026", "(tylko konsola) bezpo\\u015Bredni zapis \\u2014 to samo robi Edytuj w podgl\\u0105dzie"]
   ];
   function printHelp() {
     var t = document.createElement("table");

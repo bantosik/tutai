@@ -319,6 +319,42 @@ def test_set_console_op(regs: RegisterFile) -> None:
     assert regs.get_ring(2) == "ręcznie wpisany tekst"
 
 
+def test_set_named_name_is_single_token(regs: RegisterFile) -> None:
+    # SET @name takes ONE token as the name (unlike STO's "jako …" tail);
+    # everything after the first whitespace is the text. The web editor
+    # always sends pre-normalized single-token names.
+    ctx, _ = make_ctx()
+    run("SET @Mój Styl nowy prompt: {1}", regs, ctx)
+    assert regs.get_named("mój") == "Styl nowy prompt: {1}"
+
+
+def test_set_and_clr_named(regs: RegisterFile) -> None:
+    ctx, _ = make_ctx()
+    run("SET @moj-styl Przepisz w moim stylu: {1}", regs, ctx)
+    assert regs.get_named("moj-styl") == "Przepisz w moim stylu: {1}"
+
+    # Overwrite in place (the Edit→Save path).
+    run("SET @moj-styl Wersja 2: {1}", regs, ctx)
+    assert regs.get_named("moj-styl") == "Wersja 2: {1}"
+
+    # Editing a skill name creates a shadowing copy — resolution prefers it.
+    ctx2, sink = make_ctx(skills={"translate": "SKILL {1}"})
+    run("SET @translate MOJA WERSJA {1}", regs, ctx2)
+    regs.set_ring(1, "x")
+    run("zastosuj translate do rejestru 1", regs, ctx2)
+    assert sink["prompts"] == ["MOJA WERSJA x"]
+
+    # Delete removes the saved entry; the skill resurfaces via fallback.
+    run("CLR @translate", regs, ctx2)
+    assert regs.get_named("translate") is None
+    run("zastosuj translate do rejestru 1", regs, ctx2)
+    assert sink["prompts"][-1] == "SKILL x"
+
+    # Deleting something that isn't saved is a user error, not a no-op.
+    with pytest.raises(RegisterError):
+        run("CLR @translate", regs, ctx2)
+
+
 def test_asm_apl_in_place(regs: RegisterFile) -> None:
     ctx, _ = make_ctx(llm_reply="lepiej")
     regs.set_ring(3, "Popraw: {1}")
