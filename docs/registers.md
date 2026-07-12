@@ -142,6 +142,26 @@ LLM, and the console prints the rendered prompt before the result — the
 whole point is seeing exactly what prompt your composition produced.
 `PASTE` degrades to copy from the web (no cursor to paste at).
 
+### Opcode builder
+
+An opcode bar sits above the input line. Clicking an opcode opens a slot
+strip; register rows, library chips (`@named` and skills), and the
+`%clip`/`%last` chips become pick targets (dashed outline = valid for
+the current slot, dimmed = not valid). The builder composes a plain
+console command — shown live — and runs it through the same path as
+typing, so it lands in the log and history and teaches the syntax.
+Details:
+
+- Fixed-arity ops (`MOV`, `SWP`, `OUT`, `CLR`) auto-run on the last pick;
+  variadic ones (`APL`, `CAT`, `FEW`, `ABS`) enable **Uruchom** once the
+  minimum arity (and pair parity) is met.
+- `FEW`/`ABS` hint alternates WEJŚCIE/WYJŚCIE per pick, `APL` has a
+  "w miejscu" checkbox (composes `APL!`), `STO` takes a name field,
+  `SET` opens a textarea — the fluent way to drop external text
+  (multiline included) straight into a register.
+- Buttons marked ✦ call the LLM. Esc cancels; clicking an operand chip
+  removes it and everything after it.
+
 Endpoints:
 
 | Endpoint | What |
