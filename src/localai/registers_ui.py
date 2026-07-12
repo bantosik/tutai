@@ -888,6 +888,7 @@ REGISTERS_HTML = """<!DOCTYPE html>
       pending.remove();
       if (data.op) append("trace", "\\u21B3 " + esc(data.op) + (data.duration_ms != null ? "   (" + data.duration_ms + " ms)" : ""));
       if (data.prompt) { append("dim", "prompt \\u2192 /llm:"); dumpPre(data.prompt); }
+      if (data.result) { append("dim", "odpowied\\u017A LLM:"); dumpPre(data.result); }
       if (data.ok) append("ok", esc(data.status));
       else append("err", esc(data.error || "b\\u0142\\u0105d"));
     } catch (e) {

@@ -1478,10 +1478,14 @@ async def registers_exec(req: RegisterExecRequest) -> dict[str, Any]:
         def _llm(prompt: str) -> str:
             prompt_holder["prompt"] = prompt
             with m._llm_lock:
-                return m.llm.generate(
+                out = m.llm.generate(
                     prompt=prompt, system_prompt="",
                     max_tokens=2000, temperature=0.0,
                 )
+            # Full raw response for the console — the 40-char status
+            # preview is not enough to judge an APL/ABS result.
+            prompt_holder["result"] = out
+            return out
 
         def _skill_body(name: str) -> str | None:
             # Only kind:llm bodies are prompts; note/dictation/shell
@@ -1508,7 +1512,14 @@ async def registers_exec(req: RegisterExecRequest) -> dict[str, Any]:
             try:
                 status = execute_register_op(op, m.registers, ctx)
             except RegisterError as exc:
-                return {"ok": False, "op": op.describe(), "error": str(exc)}
+                err: dict[str, Any] = {"ok": False, "op": op.describe(), "error": str(exc)}
+                # Even on refusal (e.g. the ABS echo guard) show what the
+                # model actually said — that's the debugging surface.
+                if "prompt" in prompt_holder:
+                    err["prompt"] = prompt_holder["prompt"]
+                if "result" in prompt_holder:
+                    err["result"] = prompt_holder["result"]
+                return err
             except Exception as exc:
                 logger.exception("register exec failed: %r", text)
                 return {"ok": False, "op": op.describe(), "error": f"błąd wykonania: {exc}"}
@@ -1522,6 +1533,8 @@ async def registers_exec(req: RegisterExecRequest) -> dict[str, Any]:
         }
         if "prompt" in prompt_holder:
             result["prompt"] = prompt_holder["prompt"]
+        if "result" in prompt_holder:
+            result["result"] = prompt_holder["result"]
         return result
 
     return await _run_in_thread(_do)

@@ -306,6 +306,52 @@ def test_abs_appends_placeholder_when_model_drops_it(regs: RegisterFile) -> None
     assert regs.get_ring(0).endswith("{1}")
 
 
+def test_abs_echo_guard_rejects_regurgitated_example(regs: RegisterFile) -> None:
+    """Regression: the model returned the example OUTPUT with a {1}
+    jammed in front instead of an induced instruction ("- {1} - Szukaj
+    **terminu specyficznie określonego** — …"). ABS must refuse and NOT
+    write the garbage into a register."""
+    example_out = (
+        "- Szukaj **terminu specyficznie określonego** — z literatury, "
+        "psychologii, ekonomii, filozofii, statystyki, inżynierii."
+    )
+    ctx, _ = make_ctx(llm_reply="- {1} " + example_out)
+    regs.set_ring(1, "- Look for a **set term** — from literature, psychology.")
+    regs.set_ring(2, example_out)
+    with pytest.raises(RegisterError, match="powtórzył przykład"):
+        run("ABS r1, r2", regs, ctx)
+    assert regs.get_ring(0) == ""  # nothing written
+
+    # Echoing the INPUT example is just as wrong.
+    ctx2, _ = make_ctx(
+        llm_reply="- Look for a **set term** — from literature, psychology. {1}"
+    )
+    with pytest.raises(RegisterError, match="powtórzył przykład"):
+        run("ABS r1, r2", regs, ctx2)
+
+    # A legit instruction that merely mentions a few example words passes.
+    ctx3, _ = make_ctx(
+        llm_reply="Przetłumacz poniższą listę punktów z angielskiego na polski: {1}"
+    )
+    run("ABS r1, r2", regs, ctx3)
+    assert regs.get_ring(0).startswith("Przetłumacz")
+
+
+def test_abs_meta_prompt_carries_the_contract(regs: RegisterFile) -> None:
+    """The induction prompt must spell out the anti-echo rule, the {1}
+    contract, and contain the worked example — that's what keeps local
+    models from regurgitating."""
+    ctx, sink = make_ctx(llm_reply="Zrób coś z: {1}")
+    regs.set_ring(1, "we")
+    regs.set_ring(2, "wy")
+    run("ABS r1, r2", regs, ctx)
+    prompt = sink["prompts"][0]
+    assert "NIE przepisuj treści przykładów" in prompt
+    assert "placeholder {1}" in prompt
+    assert "Wzór działania" in prompt
+    assert prompt.rstrip().endswith("Wyjście:\nwy")
+
+
 def test_few_empty_register_raises(regs: RegisterFile) -> None:
     ctx, _ = make_ctx()
     regs.set_ring(1, "kot")

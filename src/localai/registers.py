@@ -681,6 +681,20 @@ class ExecContext:
 _POSITIONAL_RE = re.compile(r"\{([1-9])\}")
 
 
+def _echoes_example(result: str, values: list[str]) -> bool:
+    """True when the ABS result is a regurgitated example rather than an
+    induced instruction. Heuristic: a ≥20-char whitespace-normalized
+    window from the start of any example appearing verbatim in the
+    result. A real instruction describes the transformation; it has no
+    business quoting that much example content."""
+    flat_result = " ".join(result.replace("{1}", " ").split())
+    for v in values:
+        probe = " ".join(v.split())[:60]
+        if len(probe) >= 20 and probe in flat_result:
+            return True
+    return False
+
+
 def _example_blocks(values: list[str]) -> str:
     """Render (input, output) pairs as labelled blocks — shared by FEW
     (verbatim into the template) and ABS (into the induction prompt)."""
@@ -691,19 +705,37 @@ def _example_blocks(values: list[str]) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
-# ABS meta-prompt — the induction step. Kept short and blunt: local models
-# pad long meta-prompts with commentary; "zwróć wyłącznie instrukcję" plus
-# the {1} contract is the whole game. The {1} fallback in execute() covers
-# models that drop the placeholder anyway.
-_ABS_META = """Przeanalizuj poniższe pary wejście→wyjście i napisz jedną zwięzłą \
-instrukcję (prompt), która przekształca takie wejścia w takie wyjścia.
+# ABS meta-prompt — the induction step. Local models are prone to echoing
+# an example (with a {1} jammed in) instead of abstracting, so the prompt
+# spells out the failure mode and shows one worked induction from a
+# DIFFERENT domain (summarization — deliberately unlike translation or
+# rewriting, so its instruction can't be copied verbatim into the answer).
+# The echo guard in execute() catches models that ignore all of this.
+_ABS_META = """Twoim zadaniem jest wyprowadzić INSTRUKCJĘ (prompt wielokrotnego \
+użytku), która przekształca wejścia w wyjścia tak, jak pokazują przykłady na końcu.
 
-Wymagania:
-- Instrukcja musi być samodzielna i napisana w języku przykładów.
-- Musi zawierać placeholder {1} dokładnie tam, gdzie ma zostać wstawione nowe wejście.
-- Zwróć wyłącznie instrukcję — bez komentarzy, bez powtarzania przykładów.
+Zasady:
+- Instrukcja opisuje OGÓLNĄ transformację — co zrobić z DOWOLNYM nowym wejściem. \
+NIE przepisuj treści przykładów; przykłady to tylko demonstracja transformacji.
+- Instrukcja musi zawierać placeholder {1} w miejscu, gdzie zostanie wstawione nowe wejście.
+- Napisz ją w języku przykładów.
+- Zwróć WYŁĄCZNIE treść instrukcji — bez komentarzy, bez cudzysłowów, bez powtarzania przykładów.
 
-Przykłady:
+Wzór działania (dla innego zadania):
+
+Wejście:
+Spotkanie przełożone z wtorku na czwartek 14:00, sala B zamiast A. Marek prześle agendę do piątku.
+
+Wyjście:
+- spotkanie: wt → czw 14:00, sala B
+- Marek: agenda do pt
+
+Poprawna instrukcja:
+Streść tekst jako krótkie punkty z samymi faktami (kto, co, kiedy). Zwróć tylko punkty:
+
+{1}
+
+Teraz przykłady twojego zadania:
 
 """
 
@@ -868,6 +900,14 @@ def execute(op: RegisterOp, regs: RegisterFile, ctx: ExecContext) -> str:
         result = ctx.llm(_ABS_META + _example_blocks(values)).strip()
         if not result:
             raise RegisterError("LLM zwrócił pustą odpowiedź")
+        if _echoes_example(result, values):
+            # Model regurgitated an example instead of abstracting — a
+            # known local-model failure mode. Refuse rather than write
+            # garbage into a register the user then has to decode.
+            raise RegisterError(
+                "ABS: model powtórzył przykład zamiast wyprowadzić instrukcję — "
+                "dodaj drugą parę (np. ABS we1, wy1, we2, wy2) albo napisz prompt ręcznie"
+            )
         if "{1}" not in result:
             # Model ignored the placeholder contract — salvage the
             # instruction by appending the slot instead of failing.
