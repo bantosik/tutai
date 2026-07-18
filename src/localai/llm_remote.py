@@ -54,6 +54,18 @@ _OMLX_SETTINGS_PATH = Path("~/.omlx/settings.json").expanduser()
 _DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=600.0, write=30.0, pool=5.0)
 
 
+def strip_chat_end_tokens(s: str) -> str:
+    """Constrained decoding (oMLX `choice`) stops on the chosen label, but
+    some models (gemma especially) still emit a chat-end marker like `<eos>`
+    immediately after. Strip the known set so the matched label compares
+    cleanly. Shared by the server's /intent_fast path and the dispatcher's
+    LLM app selection."""
+    out = s.strip()
+    for tok in ("<eos>", "<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<bos>"):
+        out = out.replace(tok, "")
+    return out.strip()
+
+
 @dataclass(frozen=True)
 class RemoteEndpoint:
     """Resolved remote LLM endpoint. `model` may be empty if it should be

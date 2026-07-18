@@ -160,7 +160,13 @@ Every other skill is short-form and runs through the post-STT classifier
 #### Layer 1: `_open_app_shortcut`
 
 Single regex matches `(otwórz|uruchom|włącz|otwiera|open|launch|start|run) <name>`.
-Returns legacy intent dict, dispatched by `HANDLERS["open_app"]` (Spotlight + bundle-id lookup).
+Returns legacy intent dict, dispatched by `HANDLERS["open_app"]`. The handler
+resolves the spoken name against the installed-app list (`/Applications`,
+`/System/Applications`, …): exact name match first (no LLM), else gemma
+(`llm_intent_fast_model`) picks from the list via an oMLX `choice` constraint
+(~0.6s warm) — handles Polish names, inflections, and Whisper mishearings
+("dyktofon" → VoiceMemos) without hardcoded alias tables. `open -a` +
+Spotlight remain as fallbacks when the LLM is unreachable.
 
 #### Layer 2: gemma `/skills/classify` — [`server.py`](../src/localai/server.py)
 

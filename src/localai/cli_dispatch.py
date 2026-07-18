@@ -22,6 +22,7 @@ import json
 import logging
 import subprocess
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -335,65 +336,100 @@ def handle_email(params: dict[str, Any]) -> str:
     return f"Email draft to {to}: {subject}"
 
 
-# Spoken-name → third-party app bundle name. Resolved by `open -a`, which
-# accepts the canonical CFBundleName (works regardless of locale for these).
-_APP_ALIASES = {
-    "vs code": "Visual Studio Code",
-    "vscode": "Visual Studio Code",
-    "code": "Visual Studio Code",
-    "chrome": "Google Chrome",
-    "excel": "Microsoft Excel",
-    "word": "Microsoft Word",
-    "powerpoint": "Microsoft PowerPoint",
-    "outlook": "Microsoft Outlook",
-    "teams": "Microsoft Teams",
-}
+# ─── App launching ────────────────────────────────────────────────────────
+# The spoken app name (any language, possibly a Whisper mishearing) is
+# resolved against the list of actually-installed apps by the small LLM
+# (`llm_intent_fast_model`, same gemma the server uses for /intent_fast)
+# with an oMLX `choice` structured-output constraint — the model can only
+# answer with an installed app's name, or NONE. This replaces the old
+# hardcoded alias tables (spoken name → bundle id / canonical name), which
+# covered a fixed set of apps and broke for anything unlisted.
+#
+# Launching by full bundle path (`open /System/Applications/Notes.app`)
+# works for built-in apps in every locale, so the bundle-id table the old
+# approach needed is obsolete too.
 
-# Spoken-name → CFBundleIdentifier for Apple system apps. We have to use
-# bundle IDs because `open -a "Voice Memos"` and `open -a "Dyktafon"` both
-# fail on macOS — LaunchServices doesn't accept localized display names or
-# the human-friendly English names for built-in apps. Bundle IDs are stable
-# across locales and macOS versions.
-# Whisper-typo variants (e.g. "dyktofon" for "dyktafon") map to the same
-# bundle so STT errors don't break dispatch.
-_BUNDLE_ALIASES = {
-    "calc": "com.apple.calculator",
-    "calculator": "com.apple.calculator",
-    "kalkulator": "com.apple.calculator",
-    "calendar": "com.apple.iCal",
-    "kalendarz": "com.apple.iCal",
-    "mail": "com.apple.mail",
-    "poczta": "com.apple.mail",
-    "notes": "com.apple.Notes",
-    "notatki": "com.apple.Notes",
-    "reminders": "com.apple.reminders",
-    "przypomnienia": "com.apple.reminders",
-    "messages": "com.apple.MobileSMS",
-    "wiadomości": "com.apple.MobileSMS",
-    "maps": "com.apple.Maps",
-    "mapy": "com.apple.Maps",
-    "weather": "com.apple.weather",
-    "pogoda": "com.apple.weather",
-    "clock": "com.apple.clock",
-    "zegar": "com.apple.clock",
-    "music": "com.apple.Music",
-    "muzyka": "com.apple.Music",
-    "contacts": "com.apple.AddressBook",
-    "kontakty": "com.apple.AddressBook",
-    "passwords": "com.apple.Passwords",
-    "hasła": "com.apple.Passwords",
-    "home": "com.apple.Home",
-    "dom": "com.apple.Home",
-    "voice memos": "com.apple.VoiceMemos",
-    "dyktafon": "com.apple.VoiceMemos",
-    "dyktofon": "com.apple.VoiceMemos",  # Whisper typo
-    "system settings": "com.apple.systempreferences",
-    "settings": "com.apple.systempreferences",
-    "ustawienia": "com.apple.systempreferences",
-    "ustawienia systemowe": "com.apple.systempreferences",
-    "safari": "com.apple.Safari",
-    "przeglądarka": "com.apple.Safari",
-}
+_APP_DIRS = (
+    "/Applications",
+    "/Applications/Utilities",
+    "/System/Applications",
+    "/System/Applications/Utilities",
+    "~/Applications",
+)
+
+
+def _installed_apps() -> dict[str, str]:
+    """Map app name (bundle basename, no .app) → full bundle path for every
+    installed app. Sorted by name so the LLM prompt is byte-identical across
+    calls, letting the inference server reuse its prefix KV cache. On name
+    collisions the earlier _APP_DIRS entry wins (/Applications preferred)."""
+    apps: dict[str, str] = {}
+    for d in _APP_DIRS:
+        root = Path(d).expanduser()
+        try:
+            entries = list(root.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            if p.suffix == ".app" and not p.name.startswith("."):
+                apps.setdefault(p.stem, str(p))
+    return dict(sorted(apps.items()))
+
+
+_APP_SELECT_SYSTEM_TEMPLATE = """\
+You match a spoken request to launch an application against the list of \
+applications actually installed on this Mac. The user may speak Polish, \
+English, or Spanish; the spoken name may be a translation of the real app \
+name or a speech-to-text mishearing of it (e.g. "dyktofon" → VoiceMemos, \
+"przeglądarka" → Safari, "kalkulator" → Calculator, "ustawienia" → System \
+Settings).
+
+Reply with EXACTLY one name from the list, or NONE if no installed \
+application plausibly matches. When several names differ only by a suffix \
+(e.g. "Google Chrome" and "Google Chrome 2"), prefer the plain name \
+without the suffix.
+
+Installed applications:
+{app_list}"""
+
+
+def _select_app_llm(spoken: str, app_names: list[str]) -> str | None:
+    """Ask the small LLM which installed app the user meant. The `choice`
+    constraint guarantees the reply is one of the installed names or NONE.
+    Returns None when no fast model is configured or the model says NONE;
+    raises on transport/HTTP errors (caller degrades to `open -a`)."""
+    import httpx
+
+    from localai.config import load_config
+    from localai.llm_remote import resolve_llm_backend, strip_chat_end_tokens
+    from localai.timing import measure
+
+    models_config = load_config().models
+    model = models_config.llm_intent_fast_model.strip()
+    if not model:
+        return None
+    ep = resolve_llm_backend(models_config)
+    headers = {"Content-Type": "application/json"}
+    if ep.api_key:
+        headers["Authorization"] = f"Bearer {ep.api_key}"
+    app_list = "\n".join(f"- {name}" for name in app_names)
+    body = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _APP_SELECT_SYSTEM_TEMPLATE.format(app_list=app_list)},
+            {"role": "user", "content": spoken},
+        ],
+        "max_tokens": 32,
+        "temperature": 0.0,
+        "structured_outputs": {"choice": [*app_names, "NONE"]},
+    }
+    with measure("open_app.select", model=model, candidates=len(app_names)) as m:
+        r = httpx.post(ep.chat_url, json=body, headers=headers, timeout=15.0)
+        r.raise_for_status()
+        choice = strip_chat_end_tokens(r.json()["choices"][0]["message"]["content"])
+        m["choice"] = choice
+    _dispatch_logger.info("open_app LLM select: spoken=%r → %r", spoken, choice)
+    return choice if choice in app_names else None
 
 
 def _find_app_via_spotlight(query: str) -> str | None:
@@ -425,28 +461,35 @@ def handle_open_app(params: dict[str, Any]) -> str:
         raise RuntimeError("open_app needs app_name")
 
     key = app.lower()
+    apps = _installed_apps()
 
-    # 1. Bundle-ID lookup for known Apple system apps. Try this first because
-    # `open -a` fails for built-ins on macOS regardless of locale or naming.
-    bundle = _BUNDLE_ALIASES.get(key)
-    if bundle:
-        rc = subprocess.run(["open", "-b", bundle], capture_output=True).returncode
+    # 1. Exact (case-insensitive) match against installed apps — the user
+    # said the app's real name, no LLM round-trip needed.
+    chosen = next((name for name in apps if name.lower() == key), None)
+
+    # 2. Small-LLM selection over the installed list: translations, Polish
+    # inflections, and Whisper mishearings all resolve against what is
+    # actually installed instead of a hardcoded alias table.
+    if chosen is None and apps:
+        try:
+            chosen = _select_app_llm(app, list(apps))
+        except Exception as exc:
+            _dispatch_logger.warning("open_app LLM select failed: %s", exc)
+
+    if chosen is not None:
+        rc = subprocess.run(["open", apps[chosen]], capture_output=True).returncode
         if rc == 0:
-            return f"Opened {app}"
+            if chosen.lower() == key:
+                return f"Opened {chosen}"
+            return f"Opened {chosen} (match for '{app}')"
 
-    # 2. Direct open with the spoken name (works for most third-party apps).
+    # 3. LLM unavailable or said NONE — try the spoken name directly
+    # (works when LaunchServices knows the app under that name).
     rc = subprocess.run(["open", "-a", app], capture_output=True).returncode
     if rc == 0:
         return f"Opened {app}"
 
-    # 3. Third-party alias lookup (canonical name → `open -a`).
-    alias = _APP_ALIASES.get(key)
-    if alias:
-        rc = subprocess.run(["open", "-a", alias], capture_output=True).returncode
-        if rc == 0:
-            return f"Opened {alias} (alias for '{app}')"
-
-    # 4. Spotlight search fallback.
+    # 4. Spotlight fallback — catches apps installed outside _APP_DIRS.
     found = _find_app_via_spotlight(app)
     if found:
         rc = subprocess.run(["open", found], capture_output=True).returncode

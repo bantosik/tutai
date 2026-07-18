@@ -49,7 +49,7 @@ from localai.intent_prompts import (
     stage_b_schema,
 )
 from localai.llm import LLMInference
-from localai.llm_remote import resolve_llm_backend
+from localai.llm_remote import resolve_llm_backend, strip_chat_end_tokens as _strip_chat_end_tokens
 from localai.ocr import recognize_text
 from localai.stt import SpeechToText
 from localai.timing import _emit, measure
@@ -519,16 +519,6 @@ async def intent(req: IntentRequest) -> dict[str, Any]:
 # ─── /intent_fast — small-model + structured-output shortcut ────────────
 # Prompts and schemas live in localai.intent_prompts so the eval harness
 # (scripts/bench_intent_fast.py) can A/B variants without touching this file.
-
-
-def _strip_chat_end_tokens(s: str) -> str:
-    """oMLX's `choice` constraint stops on the chosen label, but some models
-    (gemma especially) still emit a chat-end marker like `<eos>` immediately
-    after. Strip the known set so the matched label compares cleanly."""
-    out = s.strip()
-    for tok in ("<eos>", "<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<bos>"):
-        out = out.replace(tok, "")
-    return out.strip()
 
 
 async def _oml_constrained(

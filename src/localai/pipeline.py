@@ -54,9 +54,10 @@ def _open_app_shortcut(text: str) -> dict | None:
     """Try a regex-only open_app classification. Returns the intent dict
     if the input clearly looks like "<verb> <app>", else None.
 
-    Misfires (e.g. "Otwórz drzwi") are tolerated — the dispatcher's existing
-    bundle-id lookup + Spotlight fallback rejects unknown apps with a user
-    notification, same way it would handle a Whisper typo today."""
+    Misfires (e.g. "Otwórz drzwi") are tolerated — the dispatcher's
+    LLM-over-installed-apps selection answers NONE for non-apps and the
+    remaining fallbacks reject them with a user notification, same way it
+    would handle a Whisper typo today."""
     m = _OPEN_APP_RE.match(text)
     if m is None:
         return None
