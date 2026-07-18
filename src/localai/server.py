@@ -119,6 +119,11 @@ class _Models:
         # surface that produced it).
         self.register_last = ""
         self.register_lock = threading.Lock()
+        # Global command builder — one composition shared by every client
+        # (web console + Stream Deck press the same state machine via
+        # /registers/press). In-memory and ephemeral, like %last.
+        from localai.composer import Composer
+        self.composer = Composer()
 
     def _stt_lock_for(self, key: tuple[str, str]) -> threading.Lock:
         with self._stt_dict_lock:
@@ -1404,6 +1409,132 @@ class RegisterExecRequest(BaseModel):
     command: str
 
 
+class RegisterPressRequest(BaseModel):
+    """One composer press. `name`/`text` (when present) are applied
+    before `token`, so the webapp can ship its local STO-name / SET-text
+    inputs together with a GO in a single request."""
+
+    token: str
+    name: str | None = None
+    text: str | None = None
+
+
+# 1s clipboard cache for /registers/state only — the Stream Deck plugin
+# polls at 1 Hz on top of the webapp's 2.5s, and pbpaste is a subprocess
+# per call. Exec paths always read fresh.
+_reg_clip_cache: tuple[float, str] = (0.0, "")
+
+
+def _reg_pbpaste_for_state() -> str:
+    global _reg_clip_cache
+    now = time.monotonic()
+    stamp, value = _reg_clip_cache
+    if now - stamp < 1.0:
+        return value
+    value = _reg_pbpaste()
+    _reg_clip_cache = (now, value)
+    return value
+
+
+def _registers_run_command(m: Any, text: str) -> dict[str, Any]:
+    """Parse one console line (assembler mnemonics or voice grammar) and
+    execute it — shared by /registers/exec (typed input) and
+    /registers/press (completed compositions). Returns:
+
+        ok:          True/False
+        op:          decoded opcode ("APL @translate, r1 → …"), if parsed
+        status:      one-line result on success
+        error:       user-facing message on failure
+        prompt:      the rendered LLM prompt (APL only — the console
+                     shows it so prompt composition is inspectable)
+        result:      the raw LLM response, when one was made
+        duration_ms: wall time of the execute step
+    """
+    from localai.registers import (
+        ExecContext,
+        RegisterError,
+        execute as execute_register_op,
+        parse_console_command,
+    )
+
+    if not text:
+        return {"ok": False, "error": "pusta komenda"}
+    try:
+        op = parse_console_command(text)
+    except RegisterError as exc:
+        return {"ok": False, "error": str(exc)}
+    if op is None:
+        return {
+            "ok": False,
+            "error": "nie rozumiem — wpisz help (głosowo ta fraza "
+                     "poszłaby dalej do klasyfikatora gemma)",
+        }
+
+    prompt_holder: dict[str, str] = {}
+
+    def _llm(prompt: str) -> str:
+        prompt_holder["prompt"] = prompt
+        with m._llm_lock:
+            out = m.llm.generate(
+                prompt=prompt, system_prompt="",
+                max_tokens=2000, temperature=0.0,
+            )
+        # Full raw response for the console — the 40-char status
+        # preview is not enough to judge an APL/ABS result.
+        prompt_holder["result"] = out
+        return out
+
+    def _skill_body(name: str) -> str | None:
+        # Only kind:llm bodies are prompts; note/dictation/shell
+        # bodies are docs and would be nonsense as APL code.
+        if m.skills is None:
+            return None
+        skill = m.skills.get(name)
+        if skill is None or skill.kind != "llm":
+            return None
+        return skill.body
+
+    ctx = ExecContext(
+        clipboard_read=_reg_pbpaste,
+        clipboard_write=_reg_pbcopy,
+        # From a web console there's no meaningful "cursor" to paste
+        # at — PASTE degrades to copy; the user hits ⌘V themselves.
+        paste=_reg_pbcopy,
+        llm=_llm,
+        skill_body=_skill_body,
+        last=m.register_last,
+    )
+    t0 = time.monotonic()
+    with m.register_lock:
+        try:
+            status = execute_register_op(op, m.registers, ctx)
+        except RegisterError as exc:
+            err: dict[str, Any] = {"ok": False, "op": op.describe(), "error": str(exc)}
+            # Even on refusal (e.g. the ABS echo guard) show what the
+            # model actually said — that's the debugging surface.
+            if "prompt" in prompt_holder:
+                err["prompt"] = prompt_holder["prompt"]
+            if "result" in prompt_holder:
+                err["result"] = prompt_holder["result"]
+            return err
+        except Exception as exc:
+            logger.exception("register exec failed: %r", text)
+            return {"ok": False, "op": op.describe(), "error": f"błąd wykonania: {exc}"}
+        m.register_last = ctx.last
+    _emit(f"[registers] {op.describe()} → {status!r}")
+    result: dict[str, Any] = {
+        "ok": True,
+        "op": op.describe(),
+        "status": status,
+        "duration_ms": round((time.monotonic() - t0) * 1000.0, 1),
+    }
+    if "prompt" in prompt_holder:
+        result["prompt"] = prompt_holder["prompt"]
+    if "result" in prompt_holder:
+        result["result"] = prompt_holder["result"]
+    return result
+
+
 @app.get("/registers")
 async def registers_page() -> Response:
     from localai.registers_ui import REGISTERS_HTML
@@ -1412,6 +1543,7 @@ async def registers_page() -> Response:
 
 @app.get("/registers/state")
 async def registers_state() -> dict[str, Any]:
+    from localai.composer import spec_dict as composer_spec_dict
     from localai.registers import preview as reg_preview
     m = _models_or_500()
     ring = m.registers.snapshot()
@@ -1426,116 +1558,70 @@ async def registers_state() -> dict[str, Any]:
             s = m.skills.get(n)
             if s is not None and s.is_active and s.kind == "llm":
                 skills[n] = s.body
-    clip = _reg_pbpaste()
+    clip = _reg_pbpaste_for_state()
     return {
         "ring": ring,
         "named": named,
         "skills": skills,
         "clip_preview": reg_preview(clip, 80) if clip.strip() else "",
         "last_preview": reg_preview(m.register_last, 80) if m.register_last.strip() else "",
+        "composer": m.composer.to_dict(),
+        "composer_spec": composer_spec_dict(),
     }
 
 
 @app.post("/registers/exec")
 async def registers_exec(req: RegisterExecRequest) -> dict[str, Any]:
-    """Parse one console line (assembler mnemonics or voice grammar) and
-    execute it. Response shape:
+    """Typed console line → parse + execute. See _registers_run_command
+    for the response shape."""
+    m = _models_or_500()
+    return await _run_in_thread(lambda: _registers_run_command(m, req.command.strip()))
 
-        ok:          True/False
-        op:          decoded opcode ("APL @translate, r1 → …"), if parsed
-        status:      one-line result on success
-        error:       user-facing message on failure
-        prompt:      the rendered LLM prompt (APL only — the console
-                     shows it so prompt composition is inspectable)
-        duration_ms: wall time of the execute step
+
+@app.post("/registers/press")
+async def registers_press(req: RegisterPressRequest) -> dict[str, Any]:
+    """One press on the global composer (deck key or webapp click).
+    Response:
+
+        in progress → {ok: true,  completed: false, composer, hint?}
+        completed   → {ok: <exec ok>, completed: true, command,
+                       exec: <full _registers_run_command dict>, composer}
+        bad press   → {ok: false, error, composer}
     """
-    from localai.registers import (
-        ExecContext,
-        RegisterError,
-        execute as execute_register_op,
-        parse_console_command,
-    )
+    from localai.registers import RegisterError
 
     m = _models_or_500()
 
     def _do() -> dict[str, Any]:
-        text = req.command.strip()
-        if not text:
-            return {"ok": False, "error": "pusta komenda"}
+        snap = m.registers.snapshot()
+
+        def _ring_is_empty(idx: int) -> bool:
+            return not snap[idx].strip()
+
         try:
-            op = parse_console_command(text)
+            if req.name is not None:
+                m.composer.press(f"NAME:{req.name}", _ring_is_empty)
+            if req.text is not None:
+                m.composer.press(f"TEXT:{req.text}", _ring_is_empty)
+            result = m.composer.press(req.token, _ring_is_empty)
         except RegisterError as exc:
-            return {"ok": False, "error": str(exc)}
-        if op is None:
-            return {
-                "ok": False,
-                "error": "nie rozumiem — wpisz help (głosowo ta fraza "
-                         "poszłaby dalej do klasyfikatora gemma)",
-            }
-
-        prompt_holder: dict[str, str] = {}
-
-        def _llm(prompt: str) -> str:
-            prompt_holder["prompt"] = prompt
-            with m._llm_lock:
-                out = m.llm.generate(
-                    prompt=prompt, system_prompt="",
-                    max_tokens=2000, temperature=0.0,
-                )
-            # Full raw response for the console — the 40-char status
-            # preview is not enough to judge an APL/ABS result.
-            prompt_holder["result"] = out
-            return out
-
-        def _skill_body(name: str) -> str | None:
-            # Only kind:llm bodies are prompts; note/dictation/shell
-            # bodies are docs and would be nonsense as APL code.
-            if m.skills is None:
-                return None
-            skill = m.skills.get(name)
-            if skill is None or skill.kind != "llm":
-                return None
-            return skill.body
-
-        ctx = ExecContext(
-            clipboard_read=_reg_pbpaste,
-            clipboard_write=_reg_pbcopy,
-            # From a web console there's no meaningful "cursor" to paste
-            # at — PASTE degrades to copy; the user hits ⌘V themselves.
-            paste=_reg_pbcopy,
-            llm=_llm,
-            skill_body=_skill_body,
-            last=m.register_last,
-        )
-        t0 = time.monotonic()
-        with m.register_lock:
-            try:
-                status = execute_register_op(op, m.registers, ctx)
-            except RegisterError as exc:
-                err: dict[str, Any] = {"ok": False, "op": op.describe(), "error": str(exc)}
-                # Even on refusal (e.g. the ABS echo guard) show what the
-                # model actually said — that's the debugging surface.
-                if "prompt" in prompt_holder:
-                    err["prompt"] = prompt_holder["prompt"]
-                if "result" in prompt_holder:
-                    err["result"] = prompt_holder["result"]
-                return err
-            except Exception as exc:
-                logger.exception("register exec failed: %r", text)
-                return {"ok": False, "op": op.describe(), "error": f"błąd wykonania: {exc}"}
-            m.register_last = ctx.last
-        _emit(f"[registers] {op.describe()} → {status!r}")
-        result: dict[str, Any] = {
-            "ok": True,
-            "op": op.describe(),
-            "status": status,
-            "duration_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            _emit(f"[registers] press {req.token!r} → error: {exc}")
+            return {"ok": False, "error": str(exc), "composer": m.composer.to_dict()}
+        if not result.completed:
+            _emit(f"[registers] press {req.token!r} → {result.state.get('composed', '(idle)')}")
+            resp: dict[str, Any] = {"ok": True, "completed": False, "composer": result.state}
+            if result.hint:
+                resp["hint"] = result.hint
+            return resp
+        _emit(f"[registers] press {req.token!r} → run {result.command!r}")
+        exec_result = _registers_run_command(m, result.command or "")
+        return {
+            "ok": bool(exec_result.get("ok")),
+            "completed": True,
+            "command": result.command,
+            "exec": exec_result,
+            "composer": m.composer.to_dict(),
         }
-        if "prompt" in prompt_holder:
-            result["prompt"] = prompt_holder["prompt"]
-        if "result" in prompt_holder:
-            result["result"] = prompt_holder["result"]
-        return result
 
     return await _run_in_thread(_do)
 

@@ -9,9 +9,14 @@ with the menu app, and APL/ABS go through the server's actual LLM.
 On top of the typed console there's an opcode builder: a bar of opcode
 buttons above the input line. Clicking one opens a slot strip; register
 rows, library chips, and %clip/%last chips become pick targets that fill
-the slots. The builder composes a plain console command (shown live) and
-runs it through the same run() path — so the UI teaches the syntax
-instead of hiding it, and everything lands in the console log/history.
+the slots. The builder's state machine lives in the SERVER
+(localai/composer.py — one global composition, shared with the Stream
+Deck plugin): every click is a POST /registers/press token and the bar
+renders whatever /registers/state returns, so a composition started on
+the deck can be finished here and vice versa. A completed composition
+is a plain console command executed through the same path as typed
+input — the UI teaches the syntax instead of hiding it, and everything
+lands in the console log/history.
 
 Kept in its own module so server.py doesn't grow another long string
 constant next to the annotator's.
@@ -263,7 +268,8 @@ REGISTERS_HTML = """<!DOCTYPE html>
   var cin = document.getElementById("cin");
   var builderEl = document.getElementById("builder");
   var history = [], histPos = 0;
-  var lastState = { ring: [], named: {}, skills: {}, clip_preview: "", last_preview: "" };
+  var lastState = { ring: [], named: {}, skills: {}, clip_preview: "", last_preview: "",
+                    composer: { active: false }, composer_spec: null };
   var openDetail = -1;
   var openLib = null;          // name of the library entry whose detail is open
   var editState = null;        // {kind: "reg"|"lib", id, value} — inline editor
@@ -295,198 +301,169 @@ REGISTERS_HTML = """<!DOCTYPE html>
     logEl.scrollTop = logEl.scrollHeight;
   }
 
-  // ── opcode builder ───────────────────────────────────────────────────
-  // Each op declares operand slots. Slots fill in ANY order: a pick lands
-  // in the first unfilled slot that accepts the operand's kind — so
-  // "MOV → %clip → r2" works the same as "MOV → r2 → %clip". `accepts`
-  // mirrors exactly what the server-side parser allows in each position
-  // (readRef resolves rN / @name / %clip / %last everywhere data is read).
-  var OPS = {
-    MOV: { desc: "kopiuj: cel i źródło w dowolnej kolejności", llm: false, auto: true, slots: [
-      { key: "cel", label: "cel (rejestr, może być pusty)", accepts: ["reg"], allowEmpty: true },
-      { key: "źródło", label: "źródło (rejestr / @nazwa / %clip / %last)", accepts: ["reg", "lib", "pseudo"] }
-    ] },
-    SET: { desc: "wpisz/wklej tekst prosto do rejestru", llm: false, slots: [
-      { key: "cel", label: "cel (rejestr)", accepts: ["reg"], allowEmpty: true }
-    ], needsText: true },
-    APL: { desc: "wykonaj kod na danych (LLM) → wolny rejestr", llm: true, inplace: true, slots: [
-      { key: "kod", label: "kod (rejestr / @nazwa)", accepts: ["reg", "lib"] },
-      { key: "dane", label: "dane (rejestr / @ / %clip / %last)", accepts: ["reg", "lib", "pseudo"], variadic: true, minItems: 1 }
-    ] },
-    FEW: { desc: "pary (wejście, wyjście) → prompt few-shot, bez LLM", llm: false, slots: [
-      { key: "pary", label: null, accepts: ["reg", "pseudo"], variadic: true, minItems: 2, pair: true }
-    ] },
-    ABS: { desc: "pary (wejście, wyjście) → LLM wyprowadza instrukcję", llm: true, slots: [
-      { key: "pary", label: null, accepts: ["reg", "pseudo"], variadic: true, minItems: 2, pair: true }
-    ] },
-    CAT: { desc: "sklej operandy (pusta linia między) → wolny rejestr", llm: false, slots: [
-      { key: "części", label: "operandy po kolei (min. 2: rejestr / @ / %)", accepts: ["reg", "lib", "pseudo"], variadic: true, minItems: 2 }
-    ] },
-    SWP: { desc: "zamień zawartość dwóch rejestrów", llm: false, auto: true, slots: [
-      { key: "a", label: "pierwszy rejestr", accepts: ["reg"], allowEmpty: true },
-      { key: "b", label: "drugi rejestr", accepts: ["reg"], allowEmpty: true }
-    ] },
-    STO: { desc: "zapisz do biblioteki @ pod nazwą", llm: false, slots: [
-      { key: "źródło", label: "źródło (rejestr / @ / %clip / %last)", accepts: ["reg", "lib", "pseudo"] }
-    ], needsName: true },
-    OUT: { desc: "skopiuj do schowka macOS", llm: false, auto: true, slots: [
-      { key: "źródło", label: "źródło (rejestr / @nazwa / %last)", accepts: ["reg", "lib", "pseudo"] }
-    ] },
-    CLR: { desc: "wyczyść rejestr (Uruchom bez wyboru = wszystkie)", llm: false, auto: true, allowRunEmpty: true, slots: [
-      { key: "rejestr", label: "rejestr — albo Uruchom = wszystkie", accepts: ["reg"], allowEmpty: true, optional: true }
-    ] },
-    SHOW: { desc: "wypisz niepuste rejestry w konsoli", llm: false, slots: [], immediate: true }
-  };
-  var OP_ORDER = ["MOV", "SET", "APL", "FEW", "ABS", "CAT", "SWP", "STO", "OUT", "CLR", "SHOW"];
-  // builder.filled mirrors OPS[op].slots: a ref-or-null per fixed slot,
-  // an array for the (at most one, always last) variadic slot.
-  var builder = null; // {op, filled: [...], name, text, inplace}
+  // ── opcode builder (server-backed) ───────────────────────────────────
+  // The composer state machine lives in the SERVER (localai/composer.py)
+  // — one global composition shared with the Stream Deck plugin. Every
+  // click here POSTs a token to /registers/press and the bar renders
+  // whatever the server says. A composition started on the deck shows up
+  // here within one poll and can be finished by clicking — and back.
+  // Only the STO name / SET text stay local while typing (no HTTP per
+  // keystroke); they ship together with the GO press.
+  var localName = "", localText = "", localFor = null;
+  var lastComposerSeq = -1;
+  var focusBuilderInput = false;   // focus name/text after a local press only
+  var busy = false;
 
-  function slotIndexFor(kind, isEmptyReg) {
-    if (!builder) return -1;
-    var slots = OPS[builder.op].slots;
-    for (var s = 0; s < slots.length; s++) {
-      var slot = slots[s];
-      if (!slot.variadic && builder.filled[s] !== null) continue;
-      if (slot.accepts.indexOf(kind) === -1) continue;
-      if (kind === "reg" && isEmptyReg && !slot.allowEmpty) continue;
-      return s;
-    }
-    return -1;
+  function composerState() {
+    var c = lastState.composer;
+    return c && c.active ? c : null;
+  }
+  function composerSpec(op) {
+    var spec = lastState.composer_spec;
+    return spec && spec.ops ? spec.ops[op] : null;
   }
   function pickableKind(kind, isEmptyReg) {
-    return slotIndexFor(kind, !!isEmptyReg) !== -1;
+    var c = composerState();
+    if (!c) return false;
+    if (kind === "reg" && isEmptyReg) return !!c.pickable.reg_empty;
+    return !!c.pickable[kind];
   }
-  function allFixedFilled() {
-    var slots = OPS[builder.op].slots;
-    for (var s = 0; s < slots.length; s++) {
-      if (!slots[s].variadic && builder.filled[s] === null) return false;
+  function syncLocalInputs() {
+    var c = composerState();
+    var op = c ? c.op : null;
+    if (op !== localFor) { localName = ""; localText = ""; localFor = op; }
+  }
+  function slotsSatisfied(c) {
+    var spec = composerSpec(c.op);
+    if (!spec) return false;
+    for (var s = 0; s < spec.slots.length; s++) {
+      var sl = spec.slots[s], filled = c.slots[s].filled;
+      if (sl.variadic) {
+        if (filled.length < sl.min_items) return false;
+        if (sl.pair && filled.length % 2 !== 0) return false;
+      } else if (!filled.length && !sl.optional) return false;
     }
     return true;
   }
   function canRun() {
-    if (!builder) return false;
-    var def = OPS[builder.op];
-    if (def.needsName && !normName(builder.name)) return false;
-    if (def.needsText && !builder.text.trim()) return false;
-    for (var s = 0; s < def.slots.length; s++) {
-      var slot = def.slots[s], v = builder.filled[s];
-      if (slot.variadic) {
-        if (v.length < (slot.minItems || 0)) return false;
-        if (slot.pair && v.length % 2 !== 0) return false;
-      } else if (v === null && !slot.optional) {
-        return false;
+    var c = composerState();
+    if (!c) return false;
+    if (c.can_run) return true;
+    // The server can't see name/text still sitting in the local inputs
+    // (they ship with GO) — account for them here.
+    var spec = composerSpec(c.op);
+    if (!spec || !slotsSatisfied(c)) return false;
+    if (spec.needs_name && !normName(localName)) return false;
+    if (spec.needs_text && !localText.trim()) return false;
+    return true;
+  }
+  function applyComposer(c) {
+    if (!c) return;
+    if (typeof c.seq === "number") {
+      if (c.seq < lastComposerSeq) return;   // stale response
+      lastComposerSeq = c.seq;
+    }
+    lastState.composer = c;
+  }
+
+  function pressToken(token, withInputs) {
+    if (busy) return Promise.resolve();
+    busy = true;
+    cin.disabled = true;
+    var body = { token: token };
+    if (withInputs) {
+      var c = composerState();
+      var spec = c ? composerSpec(c.op) : null;
+      if (spec && spec.needs_name && normName(localName)) body.name = localName;
+      if (spec && spec.needs_text && localText.trim()) body.text = localText;
+    }
+    var pending = append("dim", "\\u2026");
+    return fetch("/registers/press", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      pending.remove();
+      applyComposer(data.composer);
+      if (data.completed) {
+        localName = ""; localText = ""; localFor = null;
+        append("cmd", esc(data.command));
+        history.push(data.command); histPos = history.length;
+        renderExecResult(data.exec || {});
+        gap();
+      } else if (!data.ok) {
+        append("err", esc(data.error || "błąd"));
+        gap();
       }
-    }
-    return true;
-  }
-  function operandTokens() {
-    var out = [];
-    OPS[builder.op].slots.forEach(function (slot, s) {
-      var v = builder.filled[s];
-      if (slot.variadic) v.forEach(function (ref) { out.push(ref); });
-      else if (v !== null) out.push(v);
-      else if (!slot.optional) out.push("\\u2026");
+    }).catch(function (e) {
+      pending.remove();
+      append("err", "serwer nie odpowiada: " + esc(String(e)));
+      gap();
+    }).then(function () {
+      busy = false;
+      cin.disabled = false;
+      syncLocalInputs();
+      focusBuilderInput = true;
+      renderBuilder();
+      render();
+      refresh();
     });
-    return out;
   }
-  function composed() {
-    if (builder.op === "STO") {
-      return "STO @" + (normName(builder.name) || "\\u2026") + ", " + (builder.filled[0] || "\\u2026");
-    }
-    if (builder.op === "SET") {
-      return "SET " + (builder.filled[0] || "\\u2026") + " " + (builder.text || "\\u2026");
-    }
-    if (builder.op === "CLR") {
-      return builder.filled[0] !== null ? "CLR " + builder.filled[0] : "CLR *";
-    }
-    var toks = operandTokens();
-    return builder.op + (builder.inplace ? "!" : "") + (toks.length ? " " + toks.join(", ") : "");
-  }
-  function startOp(op) {
-    var def = OPS[op];
-    if (def.immediate) { cancelBuilder(); run(op); return; }
-    builder = {
-      op: op,
-      filled: def.slots.map(function (s) { return s.variadic ? [] : null; }),
-      name: "", text: "", inplace: false
-    };
-    renderBuilder();
-    render();
-  }
-  function cancelBuilder() {
-    builder = null;
-    renderBuilder();
-    render();
-  }
+
   function pick(ref, kind, isEmptyReg) {
-    if (!builder) return false;
-    var s = slotIndexFor(kind, !!isEmptyReg);
-    if (s === -1) return false;
-    var slot = OPS[builder.op].slots[s];
-    if (slot.variadic) builder.filled[s].push(ref);
-    else builder.filled[s] = ref;
-    var def = OPS[builder.op];
-    if (def.auto && !def.needsName && !def.needsText && allFixedFilled()) {
-      doRun();
-      return true;
-    }
-    renderBuilder();
-    render();
+    if (!composerState()) return false;
+    if (!pickableKind(kind, !!isEmptyReg)) return false;
+    pressToken(ref);
     return true;
-  }
-  function doRun() {
-    var cmd = composed();
-    cancelBuilder();
-    run(cmd);
   }
   function renderBuilder() {
-    builderEl.innerHTML = "";
+    var c = composerState();
     document.querySelectorAll(".opbtn").forEach(function (b) {
-      b.classList.toggle("active", !!builder && b.dataset.op === builder.op);
+      b.classList.toggle("active", !!c && b.dataset.op === c.op);
     });
-    if (!builder) { builderEl.classList.remove("open"); return; }
+    // Don't rebuild while the user is typing in the name/text inputs —
+    // a poll re-render would eat focus (same idiom as the editState
+    // guard). The run button / composed line still refresh.
+    var ae = document.activeElement;
+    if (c && ae && builderEl.contains(ae) &&
+        (ae.classList.contains("bname") || ae.classList.contains("btext"))) {
+      refreshRunState();
+      return;
+    }
+    builderEl.innerHTML = "";
+    if (!c) { builderEl.classList.remove("open"); focusBuilderInput = false; return; }
     builderEl.classList.add("open");
-    var def = OPS[builder.op];
+    var spec = composerSpec(c.op) || { slots: [] };
 
     var bop = document.createElement("span");
     bop.className = "bop";
-    bop.textContent = builder.op + (builder.inplace ? "!" : "");
+    bop.textContent = c.op + (c.inplace ? "!" : "");
     builderEl.appendChild(bop);
 
-    function operandChip(ref, onRemove) {
+    function operandChip(ref, delToken) {
       var chip = document.createElement("button");
       chip.type = "button";
       chip.className = "opnd";
       chip.title = "usuń ten operand";
       chip.textContent = ref + " \\u00D7";
-      chip.addEventListener("click", function () { onRemove(); renderBuilder(); render(); });
+      chip.addEventListener("click", function () { pressToken(delToken); });
       return chip;
     }
     // One visual per slot, in slot order: a removable chip when filled,
     // a labelled placeholder when not. Variadic slots list their items
-    // plus a "+ …" placeholder for the next pick.
-    def.slots.forEach(function (slot, s) {
-      var v = builder.filled[s];
+    // plus a "+ …" placeholder for the next pick. The slot layout comes
+    // from the server's serialization (composer.to_dict).
+    c.slots.forEach(function (slot, s) {
       if (slot.variadic) {
-        v.forEach(function (ref, i) {
-          builderEl.appendChild(operandChip(ref, function () {
-            builder.filled[s].splice(i, 1);
-          }));
+        slot.filled.forEach(function (ref, i) {
+          builderEl.appendChild(operandChip(ref, "DEL:" + s + ":" + i));
         });
         var hint = document.createElement("span");
         hint.className = "slot-hint";
-        if (slot.pair) {
-          hint.textContent = "+ kliknij " + (v.length % 2 === 0 ? "WEJŚCIE" : "WYJŚCIE") +
-            " pary " + (Math.floor(v.length / 2) + 1);
-        } else {
-          hint.textContent = "+ " + slot.label;
-        }
+        hint.textContent = slot.next_hint || ("+ " + (slot.label || slot.key));
         builderEl.appendChild(hint);
-      } else if (v !== null) {
-        builderEl.appendChild(operandChip(v, function () {
-          builder.filled[s] = null;
-        }));
+      } else if (slot.filled.length) {
+        builderEl.appendChild(operandChip(slot.filled[0], "DEL:" + s));
       } else {
         var ph = document.createElement("span");
         ph.className = "slot-hint";
@@ -495,25 +472,25 @@ REGISTERS_HTML = """<!DOCTYPE html>
       }
     });
 
-    if (def.inplace) {
+    if (spec.inplace) {
       var lab = document.createElement("label");
       lab.className = "inplace";
       var cb = document.createElement("input");
       cb.type = "checkbox";
-      cb.checked = builder.inplace;
-      cb.addEventListener("change", function () { builder.inplace = cb.checked; renderBuilder(); });
+      cb.checked = c.inplace;
+      cb.addEventListener("change", function () { pressToken("INPLACE"); });
       lab.appendChild(cb);
       lab.appendChild(document.createTextNode("w miejscu"));
       builderEl.appendChild(lab);
     }
-    if (def.needsName) {
+    if (spec.needs_name) {
       var ni = document.createElement("input");
       ni.className = "bname";
       ni.placeholder = "@nazwa\\u2026";
-      ni.value = builder.name;
-      ni.addEventListener("input", function () { builder.name = ni.value; refreshRunState(); });
+      ni.value = localName;
+      ni.addEventListener("input", function () { localName = ni.value; refreshRunState(); });
       ni.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" && canRun()) doRun();
+        if (ev.key === "Enter" && canRun()) pressToken("GO", true);
       });
       builderEl.appendChild(ni);
     }
@@ -524,63 +501,70 @@ REGISTERS_HTML = """<!DOCTYPE html>
     runBtn.id = "brun";
     runBtn.textContent = "Uruchom";
     runBtn.disabled = !canRun();
-    runBtn.addEventListener("click", function () { if (canRun()) doRun(); });
+    runBtn.addEventListener("click", function () { if (canRun()) pressToken("GO", true); });
 
     var cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "small";
     cancelBtn.textContent = "Anuluj";
-    cancelBtn.addEventListener("click", cancelBuilder);
+    cancelBtn.addEventListener("click", function () { pressToken("CANCEL"); });
 
     var comp = document.createElement("span");
     comp.className = "composed";
     comp.id = "bcomposed";
-    comp.textContent = composed();
+    comp.textContent = c.composed;
 
     builderEl.appendChild(runBtn);
     builderEl.appendChild(cancelBtn);
     builderEl.appendChild(comp);
 
-    if (def.needsText) {
+    if (spec.needs_text) {
       var ta = document.createElement("textarea");
       ta.className = "btext";
       ta.placeholder = "tekst do rejestru \\u2014 wklej cokolwiek (mo\\u017Ce by\\u0107 wieloliniowy)\\u2026";
-      ta.value = builder.text;
-      ta.addEventListener("input", function () { builder.text = ta.value; refreshRunState(); });
+      ta.value = localText;
+      ta.addEventListener("input", function () { localText = ta.value; refreshRunState(); });
       builderEl.appendChild(ta);
-      if (builder.filled[0] !== null) ta.focus();
+      // Focus only after a local press — a poll rebuild must not steal
+      // focus from the console input.
+      if (focusBuilderInput && c.slots[0].filled.length) ta.focus();
     }
-    if (def.needsName && builder.filled[0] !== null) {
+    if (focusBuilderInput && spec.needs_name && c.slots[0].filled.length) {
       var nameInput = builderEl.querySelector(".bname");
       if (nameInput) nameInput.focus();
     }
+    focusBuilderInput = false;
   }
   function refreshRunState() {
     var btn = document.getElementById("brun");
     if (btn) btn.disabled = !canRun();
     var comp = document.getElementById("bcomposed");
-    if (comp) comp.textContent = composed();
+    var c = composerState();
+    if (comp && c) comp.textContent = c.composed;
   }
 
   var opbar = document.getElementById("opbar");
-  OP_ORDER.forEach(function (op) {
-    var b = document.createElement("button");
-    b.type = "button";
-    b.className = "opbtn" + (OPS[op].llm ? " llm" : "");
-    b.dataset.op = op;
-    b.textContent = op;
-    b.title = OPS[op].desc + (OPS[op].llm ? " (\\u2726 wo\\u0142a LLM)" : "");
-    b.addEventListener("click", function () {
-      if (builder && builder.op === op) cancelBuilder();
-      else startOp(op);
+  function renderOpbar() {
+    var spec = lastState.composer_spec;
+    if (!spec || opbar.childNodes.length) return;
+    spec.order.forEach(function (op) {
+      var o = spec.ops[op];
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "opbtn" + (o.llm ? " llm" : "");
+      b.dataset.op = op;
+      b.textContent = op;
+      b.title = o.desc + (o.llm ? " (\\u2726 wo\\u0142a LLM)" : "");
+      // The server handles toggle semantics: same op again cancels.
+      b.addEventListener("click", function () { pressToken(op); });
+      opbar.appendChild(b);
     });
-    opbar.appendChild(b);
-  });
+  }
 
   document.addEventListener("keydown", function (ev) {
     if (ev.key !== "Escape") return;
     if (editState) { abortEdit(); ev.preventDefault(); }
-    else if (builder) { cancelBuilder(); ev.preventDefault(); }
+    else if (composerState()) { pressToken("CANCEL"); ev.preventDefault(); }
   });
 
   // ── inline editor (registers + library) ──────────────────────────────
@@ -645,17 +629,27 @@ REGISTERS_HTML = """<!DOCTYPE html>
   async function refresh() {
     try {
       var r = await fetch("/registers/state");
-      lastState = await r.json();
+      var st = await r.json();
+      var prev = lastState.composer;
+      lastState = st;
+      // A poll response can race a fresher press response — the seq
+      // counter (monotonic, server-side) decides which one wins.
+      if (st.composer && typeof st.composer.seq === "number") {
+        if (st.composer.seq < lastComposerSeq && prev) lastState.composer = prev;
+        else lastComposerSeq = st.composer.seq;
+      }
+      renderOpbar();
+      syncLocalInputs();
       // Don't re-render mid-edit: the poll would recreate the textarea
       // and eat cursor position/focus. State lands on the next render.
-      if (!editState) render();
+      if (!editState) { render(); renderBuilder(); }
     } catch (e) { /* server briefly away — next poll retries */ }
   }
 
   function render() {
     var rf = document.getElementById("regfile");
     rf.innerHTML = "";
-    var building = !!builder;
+    var building = !!composerState();
     lastState.ring.forEach(function (v, i) {
       var empty = !v.trim();
       var row = document.createElement("button");
@@ -677,7 +671,7 @@ REGISTERS_HTML = """<!DOCTYPE html>
         render();
       });
       rf.appendChild(row);
-      if (openDetail === i && !empty && !builder) {
+      if (openDetail === i && !empty && !building) {
         var det = document.createElement("div");
         det.className = "reg-detail";
         if (editState && editState.kind === "reg" && editState.id === i) {
@@ -865,7 +859,16 @@ REGISTERS_HTML = """<!DOCTYPE html>
     logEl.scrollTop = logEl.scrollHeight;
   }
 
-  var busy = false;
+  // Shared by the typed console and completed composer presses — both
+  // produce the same exec-result dict (server: _registers_run_command).
+  function renderExecResult(data) {
+    if (data.op) append("trace", "\\u21B3 " + esc(data.op) + (data.duration_ms != null ? "   (" + data.duration_ms + " ms)" : ""));
+    if (data.prompt) { append("dim", "prompt \\u2192 /llm:"); dumpPre(data.prompt); }
+    if (data.result) { append("dim", "odpowied\\u017A LLM:"); dumpPre(data.result); }
+    if (data.ok) append("ok", esc(data.status));
+    else append("err", esc(data.error || "b\\u0142\\u0105d"));
+  }
+
   async function run(text) {
     text = text.trim();
     if (!text || busy) return;
@@ -886,11 +889,7 @@ REGISTERS_HTML = """<!DOCTYPE html>
       });
       var data = await r.json();
       pending.remove();
-      if (data.op) append("trace", "\\u21B3 " + esc(data.op) + (data.duration_ms != null ? "   (" + data.duration_ms + " ms)" : ""));
-      if (data.prompt) { append("dim", "prompt \\u2192 /llm:"); dumpPre(data.prompt); }
-      if (data.result) { append("dim", "odpowied\\u017A LLM:"); dumpPre(data.result); }
-      if (data.ok) append("ok", esc(data.status));
-      else append("err", esc(data.error || "b\\u0142\\u0105d"));
+      renderExecResult(data);
     } catch (e) {
       pending.remove();
       append("err", "serwer nie odpowiada: " + esc(String(e)));
@@ -903,10 +902,10 @@ REGISTERS_HTML = """<!DOCTYPE html>
     }
   }
 
-  cin.addEventListener("keydown", function (ev) {
+  cin.addEventListener("keydown", async function (ev) {
     if (ev.key === "Enter") {
       var v = cin.value; cin.value = "";
-      if (builder) cancelBuilder();
+      if (composerState()) await pressToken("CANCEL");
       run(v);
     } else if (ev.key === "ArrowUp") {
       if (histPos > 0) { histPos--; cin.value = history[histPos]; ev.preventDefault(); }

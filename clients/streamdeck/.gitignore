@@ -1,0 +1,4 @@
+node_modules/
+com.localai.registers.sdPlugin/bin/
+com.localai.registers.sdPlugin/logs/
+*.streamDeckPlugin

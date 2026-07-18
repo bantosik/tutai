@@ -161,10 +161,11 @@ an editor is open so it can't eat your cursor.
 An opcode bar sits above the input line. Clicking an opcode opens a slot
 strip; register rows, library chips (`@named` and skills), and the
 `%clip`/`%last` chips become pick targets (dashed outline = valid for
-the current slot, dimmed = not valid). The builder composes a plain
-console command — shown live — and runs it through the same path as
-typing, so it lands in the log and history and teaches the syntax.
-Details:
+the current slot, dimmed = not valid). Every click is a
+`/registers/press` token against the **server-side composer** (see
+below) — the bar renders server state, and the composed command (shown
+live) runs through the same path as typing, so it lands in the log and
+history and teaches the syntax. Details:
 
 - Fixed-arity ops (`MOV`, `SWP`, `OUT`, `CLR`) auto-run on the last pick;
   variadic ones (`APL`, `CAT`, `FEW`, `ABS`) enable **Uruchom** once the
@@ -181,8 +182,64 @@ Endpoints:
 | Endpoint | What |
 |---|---|
 | `GET /registers` | the console page |
-| `GET /registers/state` | `{ring, named, skills, clip_preview, last_preview}` — UI polls every 2.5s |
+| `GET /registers/state` | `{ring, named, skills, clip_preview, last_preview, composer, composer_spec}` — UI polls every 2.5s, deck every 1s |
 | `POST /registers/exec` | `{command}` → `{ok, op, status, prompt?, duration_ms}` or `{ok: false, error}` |
+| `POST /registers/press` | `{token, name?, text?}` — one composer press, see below |
+
+## Composer — the global command builder
+
+The opcode builder's state machine lives in the **server**
+([`composer.py`](../src/localai/composer.py)), not in the browser: one
+global, in-memory composition (ephemeral, like `%last`) shared by every
+client. The web console and the Stream Deck plugin press the same
+machine through `POST /registers/press`, so a composition started on
+the deck appears in the browser within one poll and can be finished
+there — and vice versa.
+
+Press tokens:
+
+| Token | Meaning |
+|---|---|
+| `MOV` `SET` `APL` `FEW` `ABS` `CAT` `SWP` `STO` `OUT` `PASTE` `CLR` `SHOW` | start a composition; same op again = cancel, different op = replace; `SHOW` completes immediately |
+| `r0`–`r7`, `@name`, `%clip`, `%last` | fill the first open slot that accepts the operand (any order — kind decides) |
+| `GO` | run if complete, else an error naming what's missing |
+| `CANCEL` | drop the composition (always ok) |
+| `INPLACE` | toggle the `!` flag (APL only) |
+| `NAME:<text>` / `TEXT:<text>` | STO's library name / SET's literal (webapp inputs; also accepted as `name`/`text` request fields alongside `GO`) |
+| `DEL:<slot>[:<i>]` | remove a picked operand (webapp chip click) |
+
+Auto ops (`MOV`, `SWP`, `OUT`, `CLR`) complete on the last fixed-slot
+pick, without `GO`. An **idle** operand press (no composition open)
+gets a smart default:
+
+- `rN` non-empty → `OUT rN` immediately (copy — same as clicking the
+  HUD row); empty → error
+- `@name` → starts `APL` with it as the code operand
+- `%clip` / `%last` → starts `MOV` with it as the source
+
+Response: in-progress presses return `{ok, completed: false,
+composer}`; a completing press returns `{ok, completed: true, command,
+exec, composer}` where `exec` is the full `/registers/exec`-shaped
+result (status, prompt, LLM output). A completed composition always
+round-trips through `parse_console_command` — the composer emits plain
+console commands and never executes anything itself. The `seq` counter
+in the composer dict is monotonic; clients use it to discard stale poll
+responses racing a fresher press.
+
+`STO` and `SET` need typed text, which only the webapp has — started on
+the deck, they're finished in the browser (the shared composition makes
+this a feature, not a bug).
+
+## Clients
+
+- **Web console** — `/registers`, above.
+- **Menu-bar HUD** — read-only rows, click to copy (`app.py`).
+- **Stream Deck plugin** — [`clients/streamdeck/`](../clients/streamdeck/README.md):
+  opcodes, r0–r7, `%clip`/`%last`, stored prompts and GO/CANCEL/INPLACE
+  as physical keys. Titles show live register previews (1 s poll); the
+  active opcode and picked operands light up; GO's title is the composed
+  command. Pure HTTP client of the two endpoints above — register-file
+  sync comes for free because everything routes through the server.
 
 ### Cross-process state
 

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+
+<head lang="pl">
+    <title>Register token</title>
+    <meta charset="utf-8" />
+    <script src="https://sdpi-components.dev/releases/v4/sdpi-components.js"></script>
+</head>
+
+<body>
+    <sdpi-item label="Token">
+        <sdpi-select setting="token" placeholder="Wybierz przycisk…">
+            <optgroup label="Opcodes">
+                <option value="MOV">MOV — kopiuj</option>
+                <option value="SET">SET — wpisz tekst (dokończ w konsoli web)</option>
+                <option value="APL">APL ✦ — wykonaj kod na danych</option>
+                <option value="FEW">FEW — pary → prompt few-shot</option>
+                <option value="ABS">ABS ✦ — pary → instrukcja</option>
+                <option value="CAT">CAT — sklej operandy</option>
+                <option value="SWP">SWP — zamień rejestry</option>
+                <option value="STO">STO — zapisz do biblioteki (nazwa w konsoli web)</option>
+                <option value="OUT">OUT — kopiuj do schowka</option>
+                <option value="PASTE">PASTE — wklej pod kursorem</option>
+                <option value="CLR">CLR — wyczyść</option>
+                <option value="SHOW">SHOW — pokaż rejestry</option>
+            </optgroup>
+            <optgroup label="Rejestry">
+                <option value="r0">r0</option>
+                <option value="r1">r1</option>
+                <option value="r2">r2</option>
+                <option value="r3">r3</option>
+                <option value="r4">r4</option>
+                <option value="r5">r5</option>
+                <option value="r6">r6</option>
+                <option value="r7">r7</option>
+            </optgroup>
+            <optgroup label="Źródła">
+                <option value="%clip">%clip — schowek</option>
+                <option value="%last">%last — ostatni wynik</option>
+            </optgroup>
+            <optgroup label="Sterowanie">
+                <option value="GO">GO — uruchom kompozycję</option>
+                <option value="CANCEL">CANCEL — anuluj kompozycję</option>
+                <option value="INPLACE">INPLACE — przełącz „w miejscu” (APL!)</option>
+            </optgroup>
+        </sdpi-select>
+    </sdpi-item>
+    <sdpi-item>
+        <details>
+            <summary>Jak to działa</summary>
+            <p>Bez otwartej kompozycji: rejestr = kopiuj do schowka, %clip/%last = zacznij MOV,
+               przycisk promptu = zacznij APL. Z otwartą kompozycją każdy operand wypełnia
+               pierwszy pasujący slot — dokładnie jak klikanie w konsoli <code>/registers</code>.</p>
+        </details>
+    </sdpi-item>
+</body>
+
+</html>

@@ -23,6 +23,15 @@ For the voice-command pipeline (wake → capture → classify → dispatch),
 the skill system, and latency budgets per command type, see
 [`docs/pipeline.md`](docs/pipeline.md).
 
+A fourth surface is the **Stream Deck plugin**
+(`clients/streamdeck/`, UUID `com.localai.registers`) — a pure HTTP
+client of the server's `/registers/state` + `/registers/press`
+endpoints. The register command builder ("composer",
+`src/localai/composer.py`) is global server-side state shared by the
+deck and the `/registers` web console. See
+[`docs/registers.md`](docs/registers.md) and
+[`clients/streamdeck/README.md`](clients/streamdeck/README.md).
+
 ## Install / uninstall
 
 ```bash
@@ -40,8 +49,9 @@ After a code change to anything inside `src/localai/`:
 | What changed                         | Restart                                                    |
 |--------------------------------------|------------------------------------------------------------|
 | `app.py`, `wake_listener.py`, `pipeline.py`, `cli_dispatch.py`, `intent_prompts.py`, `datalog.py` | menu bar |
-| `server.py`, `registers_ui.py`, `intent_prompts.py`, anything imported by the server | server |
+| `server.py`, `registers_ui.py`, `composer.py`, `intent_prompts.py`, anything imported by the server | server |
 | `intent_prompts.py`, `registers.py` (used by both) | both                                          |
+| `clients/streamdeck/src/*`             | `cd clients/streamdeck && npm run pack && open com.localai.registers.streamDeckPlugin` (reinstalls the deck plugin) |
 | `~/.config/localai/config.yaml`      | both                                                       |
 
 Commands:
