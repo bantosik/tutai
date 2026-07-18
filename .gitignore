@@ -27,3 +27,6 @@ resources/
 # Editor / agent tooling
 .claude/
 .vscode/
+
+# Default LOCALAI_OUTPUT_DIR for shell-class skills (yt-dlp downloads, etc.)
+output/

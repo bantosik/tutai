@@ -24,6 +24,10 @@ dependencies = [
     "uvicorn[standard]>=0.27",
     "python-multipart>=0.0.9",
     "httpx>=0.27",
+    # youtube-subs skill: primary path uses youtube-transcript-api (different
+    # endpoint than yt-dlp, much less 429-prone). yt-dlp is the fallback and
+    # is invoked via subprocess, not imported, so it lives outside the venv.
+    "youtube-transcript-api>=1.0",
 ]
 
 [project.optional-dependencies]

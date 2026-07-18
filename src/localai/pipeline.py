@@ -1066,7 +1066,12 @@ class Pipeline:
         stderr = (proc.stderr or "").strip()
 
         if proc.returncode != 0:
-            msg = stderr or stdout or f"exit {proc.returncode}"
+            # Prefer stdout (the script's user-facing error message) over
+            # stderr (typically diagnostic logs that may have fired BEFORE
+            # the actual failure). Falls back to stderr only when the
+            # script printed nothing to stdout. Symmetric with the success
+            # path below, which also routes stdout.
+            msg = stdout or stderr or f"exit {proc.returncode}"
             _notify(f"LocalAI: {skill_name} failed", msg[:200])
             return f"exit {proc.returncode}: {msg[:80]}"
 
