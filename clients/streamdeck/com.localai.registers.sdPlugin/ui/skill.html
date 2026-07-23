@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html>
+
+<head lang="pl">
+    <title>Run skill</title>
+    <meta charset="utf-8" />
+    <script src="https://sdpi-components.dev/releases/v4/sdpi-components.js"></script>
+</head>
+
+<body>
+    <!-- Options come from the plugin (datasource protocol): active
+         kind:llm skills read live from /skills. -->
+    <sdpi-item label="Skill">
+        <sdpi-select setting="skill" datasource="getSkills" placeholder="Wybierz skill…" hot-reload></sdpi-select>
+    </sdpi-item>
+    <sdpi-item label="Parametry">
+        <sdpi-textarea setting="transcript" rows="2"
+            placeholder="opcjonalne — trafia w {transcript}, np. „zrób fiszkę z tego idiomu”"></sdpi-textarea>
+    </sdpi-item>
+    <sdpi-item>
+        <details>
+            <summary>Jak to działa</summary>
+            <p>Naciśnięcie uruchamia skill od razu (bez głosu) — schowek jest czytany
+               dokładnie jak w ścieżce głosowej, więc „skopiuj snippet → wciśnij klawisz”
+               zastępuje wypowiedzenie triggera. Wynik trafia tam, gdzie skill deklaruje
+               (np. inbox na <code>127.0.0.1:8765/inbox</code>). „Parametry” to tekst,
+               który normalnie powiedziałbyś po komendzie.</p>
+        </details>
+    </sdpi-item>
+</body>
+
+</html>

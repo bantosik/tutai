@@ -214,15 +214,36 @@ Reads `dispatch.kind` from skill frontmatter:
 
 1. **Collect inputs** from `dispatch.inputs:` — only what's declared:
    - `transcript`: user's words after trigger prefix
-   - `clipboard`: current `pbpaste`
+   - `clipboard`: `pbpaste` — from the **wake-time snapshot** when present
+     (see below), live otherwise
+   - `selection`: selected text at wake time — AX `AXSelectedText` first,
+     synth-⌘C fallback (only when AX is trusted but empty, e.g. Chromium);
+     empty/unavailable → falls back to `clipboard`. Needs the menu-app
+     python to be Accessibility-trusted; degrades to clipboard without it.
    - `frontmost`: `osascript` to get frontmost app name
+
+   **Wake-time snapshot** ([`selection.py`](../src/localai/selection.py)):
+   WakeListener freezes clipboard+selection the moment the wake word
+   fires (daemon thread, never blocks the audio callback) and threads
+   the dict through `process_command → _dispatch_trigger →
+   _handle_llm_skill`. This closes the race where copying the *next*
+   snippet during the 2-8s STT/classify window of the previous command
+   contaminated it. Rule: what you had when you summoned the assistant
+   is what you meant. The selection tier only runs when some active
+   skill declares `selection` (`Pipeline.wants_selection_snapshot`).
 2. **Render template**: `body` from skill markdown, substitute `{transcript}`, `{clipboard}`, `{frontmost}`.
 3. **Call LLM**: `client.llm()` → server `/llm` endpoint → currently configured `llm_remote_model` (Qwen 32B). Per-skill backend selection is future work.
 4. **Route output** based on `dispatch.output:`:
    - `clipboard` → `pbcopy` + brief notification
    - `notification` → full response in macOS notification (≤200 chars)
    - `clipboard+notification` → both
-   - (extensible: `speak`, `append-to-vault` — not yet implemented)
+   - `speak` → Piper TTS via server `/tts`, played async
+   - `inbox` → POST `/inbox/add` (server-side queue, reviewed later at
+     `http://127.0.0.1:8765/inbox`) + brief "queued" notification. For
+     background skills that must not interrupt what the user is doing —
+     e.g. reading: copy snippet, say "zrób fiszkę", keep reading. Falls
+     back to `pbcopy` if the server is unreachable.
+   - (extensible: `append-to-vault` — not yet implemented)
 
 #### `HANDLERS[intent]` (legacy path) — [`cli_dispatch.py`](../src/localai/cli_dispatch.py)
 
@@ -280,7 +301,7 @@ Computed by `skills.required_permissions(dispatch)` based on `kind` +
 |---|---|---|
 | `note` | `notes.create`, `notify` | — |
 | `dictation` | `clipboard.write`, `notify` | — |
-| `llm` | `llm.complete` | `clipboard.read` (if inputs has clipboard), `clipboard.write` (if output has clipboard), `notify` (if output has notification), `frontmost.read`, `vault.write`, `tts.synthesize` |
+| `llm` | `llm.complete` | `clipboard.read` (if inputs has clipboard), `selection.read`+`clipboard.read` (if inputs has selection — clipboard is its fallback), `clipboard.write` (if output has clipboard), `notify` (if output has notification), `inbox.write`+`notify` (if output has inbox), `frontmost.read`, `vault.write`, `tts.synthesize` |
 
 Currently **warn-only** — missing permissions log a warning but skill
 runs. Will become hard-refuse when a community skill marketplace lands.
@@ -446,12 +467,14 @@ Is it a single-shot voice command?
 | [`pipeline.py`](../src/localai/pipeline.py) | Three-layer classifier, dispatch routing, LLM skill execution, regex shortcuts |
 | [`skills.py`](../src/localai/skills.py) | `Skill` dataclass, frontmatter parser, `SkillRegistry`, hot-reload watcher, permission logic |
 | [`registers.py`](../src/localai/registers.py) | Prompt-register machine: `RegisterFile`, voice-grammar parser, opcode executor ([docs/registers.md](registers.md)) |
-| [`server.py`](../src/localai/server.py) | FastAPI: `/transcribe`, `/llm`, `/intent_fast`, `/intent`, `/skills`, `/skills/classify`, `/annotate*`, `/registers*` |
+| [`server.py`](../src/localai/server.py) | FastAPI: `/transcribe`, `/llm`, `/intent_fast`, `/intent`, `/skills`, `/skills/classify`, `/skills/run`, `/annotate*`, `/registers*`, `/inbox*` |
 | [`client.py`](../src/localai/client.py) | HTTP client wrappers for menu app → server |
 | [`cli_dispatch.py`](../src/localai/cli_dispatch.py) | Legacy `HANDLERS` dict (note, calendar, message, ...) |
 | [`datalog.py`](../src/localai/datalog.py) | events.jsonl + annotations.jsonl writers/readers |
 | [`app.py`](../src/localai/app.py) | rumps menu bar, wires WakeListener ↔ Pipeline |
-| `skills_builtin/*/SKILL.md` | shipped skills, one directory per skill (voice-note, dictation, translate, rephrase, summarize-clipboard, fix-grammar, explain-error, ask, reply, assumptions, key-points, name-concept, next-action, steelman) |
+| [`inbox.py`](../src/localai/inbox.py) | `InboxStore` — JSONL journal of background-skill results (`output: inbox`), folded on read |
+| [`inbox_ui.py`](../src/localai/inbox_ui.py) | `/inbox` web console HTML — skill-agnostic review queue, Anki TSV export for flashcard-shaped responses |
+| `skills_builtin/*/SKILL.md` | shipped skills, one directory per skill (voice-note, dictation, translate, rephrase, summarize-clipboard, fix-grammar, explain-error, ask, reply, assumptions, key-points, name-concept, next-action, steelman, en-flashcard, explain-snippet, fact-check) |
 | [`config.py`](../src/localai/config.py) | `AppConfig` + YAML loading from `~/.config/localai/config.yaml` |
 
 ## Per-skill LLM backend
@@ -487,8 +510,8 @@ Cloud routing in `/llm`:
   independent; no "follow-up" turn handling.
 - **Hotkey-driven dictation** — `config.yaml` has `hotkeys.dictation`
   but it's not wired. Wake-word path is the only voice input today.
-- **`speak` and `append-to-vault` output sinks** — declared in the
-  schema, not yet implemented in `_handle_llm_skill`.
+- **`append-to-vault` output sink** — declared in the schema, not yet
+  implemented in `_handle_llm_skill` (`speak` and `inbox` are).
 - **Embedding-based skill classifier** — gemma `choice` is the planned
   upgrade if the registry grows beyond ~30 skills (semantic match
   becomes ambiguous, embedding kNN handles it more naturally). Today

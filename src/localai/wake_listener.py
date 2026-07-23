@@ -182,13 +182,14 @@ class WakeListener:
         wake_word: str,
         wake_threshold: float,
         on_state_change: Callable[[str, int], None],
-        on_command_audio: Callable[[np.ndarray, int, "TriggerMatch | None"], None],
+        on_command_audio: Callable[[np.ndarray, int, "TriggerMatch | None", dict | None], None],
         command_silence_s: float = 0.7,
         max_command_s: float = 8.0,
         data_logger: DataLoggerProtocol | None = None,
         prefix_stt: Callable[[np.ndarray], str] | None = None,
         match_trigger: Callable[[str], "TriggerMatch | None"] | None = None,
         prefix_trigger_s: float = 2.0,
+        snapshot_factory: Callable[[], Any] | None = None,
     ) -> None:
         self._audio_config = audio_config
         self._wake_word = wake_word
@@ -210,6 +211,12 @@ class WakeListener:
         # before this refactor.
         self._prefix_stt = prefix_stt
         self._match_trigger = match_trigger
+        # Context snapshot at wake — freezes clipboard/selection the
+        # moment the wake word fires, so copying the next snippet during
+        # STT/classify of the previous command can't contaminate it
+        # (see selection.py). Optional; None = dispatch-time live reads.
+        self._snapshot_factory = snapshot_factory
+        self._snapshot: Any | None = None
         self._prefix_trigger_s = prefix_trigger_s
         self._prefix_trigger_samples = int(prefix_trigger_s * SAMPLE_RATE)
         # State for the in-progress trigger check
@@ -417,6 +424,15 @@ class WakeListener:
             self._matched = None
             self._prefix_fired = False
             self._command_samples = len(leading_chunk)
+            # Freeze clipboard/selection NOW — the factory only spawns a
+            # daemon thread (never blocks this audio-callback path); the
+            # dispatch thread waits on the result seconds later.
+            self._snapshot = None
+            if self._snapshot_factory is not None:
+                try:
+                    self._snapshot = self._snapshot_factory()
+                except Exception:
+                    logger.exception("context snapshot start failed")
             # Clear the wake-word model's prediction + mel-spectrogram state.
             # Without this, returning to LISTENING re-fires the wake word
             # immediately because the recent utterance audio is still in the
@@ -547,6 +563,8 @@ class WakeListener:
             # return to LISTENING. The state-check inside that worker drops
             # such late writes, but we still need a stable copy here.
             matched = self._matched
+            snapshot = self._snapshot
+            self._snapshot = None
             # Return to LISTENING immediately so a fresh wake word can fire
             # (after the cooldown) while this utterance is still in STT.
             self._set_state(S_LISTENING)
@@ -575,7 +593,8 @@ class WakeListener:
         )
         self._play_beep(_BEEP_DONE)
         threading.Thread(
-            target=self._dispatch_audio, args=(audio, uid, matched), daemon=True
+            target=self._dispatch_audio, args=(audio, uid, matched, snapshot),
+            daemon=True,
         ).start()
 
     def _run_trigger_detection(self, prefix_audio: np.ndarray) -> None:
@@ -644,10 +663,23 @@ class WakeListener:
             return 0
 
     def _dispatch_audio(
-        self, audio: np.ndarray, uid: int, matched: TriggerMatch | None
+        self,
+        audio: np.ndarray,
+        uid: int,
+        matched: TriggerMatch | None,
+        snapshot: Any | None,
     ) -> None:
         try:
-            self._on_command_audio(audio, uid, matched)
+            # Resolve the wake-time snapshot into a plain dict before the
+            # pipeline needs it. Worst case (synth-copy tier) finishes in
+            # ~0.7s — STT alone takes longer, so this rarely waits at all.
+            snap_data: dict | None = None
+            if snapshot is not None:
+                try:
+                    snap_data = snapshot.wait(timeout=2.0)
+                except Exception:
+                    logger.exception("context snapshot wait failed")
+            self._on_command_audio(audio, uid, matched, snap_data)
         except Exception:
             logger.exception("Command dispatch failed")
         finally:

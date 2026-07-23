@@ -34,6 +34,13 @@ The LocalAI server must be running (it usually is — LaunchAgent
 **Stored prompt** — an `@name` key. The dropdown lists the named
 library plus `kind:llm` skills, fetched live from the server.
 
+**Run skill** — fires one `kind:llm` skill directly (POST `/skills/run`),
+no composer involved. The dropdown lists active LLM skills; the optional
+"Parametry" text fills the skill's `{transcript}` placeholder. The skill
+reads the clipboard exactly like the voice path, so "copy snippet →
+press key" replaces speaking the trigger — e.g. an `en-flashcard` key
+queues a flashcard in the inbox (`/inbox`) while you keep reading.
+
 ## Composing from the deck
 
 Same semantics as clicking in the web console (any-order slot filling),

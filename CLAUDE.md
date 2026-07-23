@@ -49,7 +49,7 @@ After a code change to anything inside `src/localai/`:
 | What changed                         | Restart                                                    |
 |--------------------------------------|------------------------------------------------------------|
 | `app.py`, `wake_listener.py`, `pipeline.py`, `cli_dispatch.py`, `intent_prompts.py`, `datalog.py` | menu bar |
-| `server.py`, `registers_ui.py`, `composer.py`, `intent_prompts.py`, anything imported by the server | server |
+| `server.py`, `registers_ui.py`, `composer.py`, `inbox.py`, `inbox_ui.py`, `intent_prompts.py`, anything imported by the server | server |
 | `intent_prompts.py`, `registers.py` (used by both) | both                                          |
 | `clients/streamdeck/src/*`             | `cd clients/streamdeck && npm run pack && open com.localai.registers.streamDeckPlugin` (reinstalls the deck plugin) |
 | `~/.config/localai/config.yaml`      | both                                                       |
@@ -117,6 +117,22 @@ Menu bar → **Open Annotator**, or `http://127.0.0.1:8765/annotate`.
 - "Export training pairs" downloads `training_pairs.jsonl` with everything
   the user has annotated — ready for fine-tuning or embedding+kNN.
 
+## Inbox UI
+
+Menu bar → **Open Inbox**, or `http://127.0.0.1:8765/inbox`.
+
+Review queue for background skills (`output: inbox` — currently
+`en-flashcard`, `explain-snippet`, `fact-check`): copy a snippet while
+reading, say the command, keep reading; results wait here. Backed by
+`~/.local/share/localai/data/inbox.jsonl` (append-only journal, server
+is the only writer — menu app POSTs `/inbox/add`).
+
+- Tabs New / Done / Archived / All + per-skill filter; polls every 5s.
+- Responses that parse as JSON `[{front, back, example?}]` render as
+  flashcard rows; "Export Anki TSV" downloads the visible selection.
+- Everything else renders as plain text — new inbox skills need zero UI
+  changes.
+
 ## Troubleshooting
 
 **"LocalAI is already running"** when running manually — the launchd-managed
@@ -136,6 +152,24 @@ mic isn't producing audio (System Settings → Sound → Input).
 some mic profiles. The RMS fallback (`_COMMAND_RMS_FLOOR=0.01`) usually
 catches it. Inspect `vad[…] rms[…] audio_peak=…` in the finalize log line
 to diagnose.
+
+**Wake word dead / `{selection}` falls back to clipboard after changing
+the agents' binary** — TCC permissions are per code identity. Both
+agents run `.venv/LocalAI.app` (built by `scripts/make-scoped-python.sh`
+from `install.sh`): a minimal bundle around the framework interpreter's
+final image, re-signed as `com.localai.agent`, with an Info.plist
+carrying `NSMicrophoneUsageDescription`. Privacy & Security should show
+a single **LocalAI** entry under Microphone (prompted automatically on
+first mic use) and under Accessibility (register it via menu bar →
+**Enable Selection Access…**, then flip the toggle and kickstart both
+agents). Don't try adding `.venv/bin/python` by hand: the picker can't
+enter hidden `.venv`, TCC matches the resolved global framework python,
+a plain copy shares the original's cdhash, and the `bin/python3.x` stub
+exec()s the global Python.app anyway — the bundle + custom-identifier
+re-sign is what makes the identity unique. After `brew upgrade python`
+re-run `scripts/install.sh` (rebuilds the bundle; new cdhash ⇒ macOS
+drops the toggles — re-enable them). Without the grants: no mic = no
+wake word at all; no Accessibility = selection degrades to clipboard.
 
 **Server not reachable from menu app** — menu app starts before server is
 ready, status sticks at "server unreachable". Easy fix:

@@ -1,6 +1,6 @@
 {
 	"Name": "LocalAI Registers",
-	"Version": "0.1.0.0",
+	"Version": "0.2.0.0",
 	"Author": "bartlomiejantosik",
 	"Actions": [
 		{
@@ -39,6 +39,22 @@
 				},
 				{
 					"Image": "imgs/keys/active",
+					"TitleAlignment": "middle"
+				}
+			]
+		},
+		{
+			"Name": "Run skill",
+			"UUID": "com.localai.registers.skill",
+			"Icon": "imgs/actions/skill",
+			"Tooltip": "Uruchamia jeden skill LLM (np. en-flashcard) jednym naciśnięciem — schowek czytany jak w ścieżce głosowej, wynik trafia tam gdzie skill deklaruje (inbox, schowek, notyfikacja). Parametry z ustawień wypełniają {transcript}.",
+			"PropertyInspectorPath": "ui/skill.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/keys/normal",
 					"TitleAlignment": "middle"
 				}
 			]

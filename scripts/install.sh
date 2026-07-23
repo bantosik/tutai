@@ -15,16 +15,21 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-VENV_PYTHON="$PROJECT_ROOT/.venv/bin/python"
+# TCC-scoped interpreter bundle (own code-sign identity + Info.plist —
+# see make-scoped-python.sh's header for why the plain venv python
+# won't do for Accessibility/Microphone).
+VENV_PYTHON="$PROJECT_ROOT/.venv/LocalAI.app/Contents/MacOS/LocalAI"
 LABEL="com.localai.menubar"
 DOMAIN="gui/$(id -u)"
 PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
 
-if [ ! -x "$VENV_PYTHON" ]; then
-    echo "ERROR: $VENV_PYTHON not found." >&2
+if [ ! -x "$PROJECT_ROOT/.venv/bin/python" ]; then
+    echo "ERROR: $PROJECT_ROOT/.venv/bin/python not found." >&2
     echo "       Run 'uv venv && uv sync' in $PROJECT_ROOT first." >&2
     exit 1
 fi
+
+"$SCRIPT_DIR/make-scoped-python.sh"
 
 mkdir -p "$HOME/Library/LaunchAgents"
 

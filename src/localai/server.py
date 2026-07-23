@@ -95,6 +95,10 @@ class _Models:
             save_audio=False,  # server doesn't capture audio itself
             retention_days=0,  # don't prune from server side
         )
+        # Background-skill result queue (skills with `output: inbox`).
+        # Server is the single writer — the menu app POSTs /inbox/add.
+        from localai.inbox import InboxStore
+        self.inbox = InboxStore(config.data_logging.dir)
         # Server-side skill registry — read-only mirror of what the menu
         # app loads. Used by `/skills` (annotator dropdown) and
         # `/annotate/stats` (per-skill activation/miss counts). Same files,
@@ -1371,6 +1375,191 @@ async def annotate_export() -> Response:
         content=body, media_type="application/x-ndjson",
         headers={"Content-Disposition": 'attachment; filename="training_pairs.jsonl"'},
     )
+
+
+# ─── /skills/run — direct skill execution (no voice) ─────────────────────
+#
+# Server-side twin of pipeline._handle_llm_skill for button-driven
+# clients (Stream Deck "Run skill" key, curl). Only `kind: llm` skills —
+# note/dictation dispatch is menu-app-native (osascript in the user
+# session) and has no server equivalent.
+
+
+def _srv_notify(title: str, message: str) -> None:
+    import subprocess
+    q = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
+    subprocess.run(
+        ["osascript", "-e",
+         f'display notification "{q(message[:200])}" with title "{q(title)}"'],
+        capture_output=True, timeout=5.0, check=False,
+    )
+
+
+def _srv_frontmost() -> str:
+    import subprocess
+    cp = subprocess.run(
+        ["osascript", "-e",
+         'tell application "System Events" to get name of first '
+         'application process whose frontmost is true'],
+        capture_output=True, text=True, timeout=2.0, check=False,
+    )
+    return (cp.stdout or "").strip()
+
+
+class SkillRunRequest(BaseModel):
+    name: str
+    # Fills the {transcript} placeholder — the button's "parameters",
+    # equivalent to the words after the trigger phrase in the voice path.
+    transcript: str = ""
+
+
+@app.post("/skills/run")
+async def skills_run(req: SkillRunRequest) -> dict[str, Any]:
+    m = _models_or_500()
+    if m.skills is None:
+        raise HTTPException(503, "skill registry unavailable")
+    skill = m.skills.get(req.name)
+    if skill is None:
+        raise HTTPException(404, f"unknown skill: {req.name}")
+    if skill.inactive_reason:
+        raise HTTPException(409, f"skill inactive: {skill.inactive_reason}")
+    if skill.kind != "llm":
+        raise HTTPException(400, f"only kind=llm skills can run here (got {skill.kind})")
+
+    dispatch = skill.dispatch
+    inputs = list(dispatch.get("inputs", []) or [])
+    output_spec = str(dispatch.get("output", "notification") or "notification")
+
+    context: dict[str, str] = {"transcript": req.transcript}
+    if "clipboard" in inputs or "selection" in inputs:
+        context["clipboard"] = await _run_in_thread(_reg_pbpaste)
+    if "selection" in inputs:
+        # Button press = the snapshot moment, so a live read here has the
+        # same semantics as the menu app's snapshot-at-wake. Empty →
+        # clipboard fallback (no Accessibility grant, nothing selected).
+        from localai.selection import read_selection
+        sel = await _run_in_thread(read_selection)
+        context["selection"] = sel or context.get("clipboard", "")
+    if "frontmost" in inputs:
+        context["frontmost"] = await _run_in_thread(_srv_frontmost)
+
+    prompt = skill.body
+    for key, value in context.items():
+        prompt = prompt.replace("{" + key + "}", value)
+
+    # Same backend-label mapping as pipeline._resolve_skill_backend, then
+    # straight through the /llm endpoint logic (model override, haiku).
+    model_override: str | None = None
+    backend_route: str | None = None
+    if skill.backend == "gemma":
+        model_override = m.config.models.llm_intent_fast_model or None
+    elif skill.backend == "haiku":
+        model_override = m.config.models.llm_haiku_model or None
+        backend_route = "haiku"
+    elif skill.backend and skill.backend != "default":
+        model_override = skill.backend
+    response = (await llm(LLMRequest(
+        prompt=prompt, max_tokens=1000, temperature=0.0,
+        model=model_override, backend=backend_route,
+    )))["text"].strip()
+
+    # Route to sinks — same semantics as the voice path, including the
+    # empty-result guard (stale clipboard → tell, don't queue noise).
+    source_snippet = context.get("selection") or context.get("clipboard", "")
+    empty = not response or response.strip() in ("[]", "{}")
+    note = ""
+    if "inbox" in output_spec and empty:
+        snip = source_snippet.strip()
+        note = (f"pusty wynik — w schowku było: „{snip[:60]}”" if snip
+                else "pusty wynik — schowek był pusty")
+    elif "inbox" in output_spec:
+        m.inbox.add(skill=skill.name, snippet=source_snippet,
+                    transcript=req.transcript, response=response)
+        note = "w inboxie ✓"
+    if "clipboard" in output_spec and not empty:
+        await _run_in_thread(_reg_pbcopy, response)
+    if "notification" in output_spec:
+        await _run_in_thread(_srv_notify, f"LocalAI: {skill.name}", response[:200])
+    elif "inbox" in output_spec:
+        await _run_in_thread(_srv_notify, f"LocalAI: {skill.name}", note)
+    elif output_spec == "clipboard":
+        await _run_in_thread(_srv_notify, f"LocalAI: {skill.name}", response[:80])
+
+    logger.info("[skills.run] %s output=%s chars=%d empty=%s",
+                skill.name, output_spec, len(response), empty)
+    return {"ok": not empty, "skill": skill.name, "output": output_spec,
+            "chars": len(response), "empty": empty, "note": note}
+
+
+# ─── /inbox — background-skill result queue ──────────────────────────────
+#
+# Skills with `output: inbox` land here instead of the clipboard: the
+# user copies a snippet while reading, speaks a command, keeps reading —
+# and reviews the results later at /inbox (flashcards, explanations,
+# fact-checks, whatever future skills produce). The UI is skill-agnostic;
+# see inbox_ui.py.
+
+
+class InboxAddRequest(BaseModel):
+    skill: str
+    snippet: str = ""
+    transcript: str = ""
+    response: str
+    uid: int | None = None
+
+
+class InboxUpdateRequest(BaseModel):
+    id: str
+    status: str | None = None
+    starred: bool | None = None
+    note: str | None = None
+
+
+class InboxDeleteRequest(BaseModel):
+    id: str
+
+
+@app.get("/inbox")
+async def inbox_page() -> Response:
+    from localai.inbox_ui import INBOX_HTML
+    return Response(content=INBOX_HTML, media_type="text/html; charset=utf-8")
+
+
+@app.get("/inbox/items")
+async def inbox_items() -> list[dict[str, Any]]:
+    m = _models_or_500()
+    return m.inbox.items()
+
+
+@app.post("/inbox/add")
+async def inbox_add(req: InboxAddRequest) -> dict[str, Any]:
+    m = _models_or_500()
+    item = m.inbox.add(
+        skill=req.skill, snippet=req.snippet, transcript=req.transcript,
+        response=req.response, uid=req.uid,
+    )
+    logger.info("[inbox] add skill=%s id=%s chars=%d",
+                req.skill, item["id"], len(req.response))
+    return {"ok": True, "id": item["id"]}
+
+
+@app.post("/inbox/update")
+async def inbox_update(req: InboxUpdateRequest) -> dict[str, Any]:
+    m = _models_or_500()
+    changes = {k: v for k, v in
+               (("status", req.status), ("starred", req.starred), ("note", req.note))
+               if v is not None}
+    if not m.inbox.update(req.id, **changes):
+        raise HTTPException(status_code=404, detail=f"unknown id or no valid change: {req.id}")
+    return {"ok": True}
+
+
+@app.post("/inbox/delete")
+async def inbox_delete(req: InboxDeleteRequest) -> dict[str, Any]:
+    m = _models_or_500()
+    if not m.inbox.delete(req.id):
+        raise HTTPException(status_code=404, detail=f"unknown id: {req.id}")
+    return {"ok": True}
 
 
 # ─── /registers — prompt-register web console (docs/registers.md) ────────

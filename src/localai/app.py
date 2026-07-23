@@ -19,6 +19,7 @@ from localai.config import AppConfig
 from localai.datalog import make_logger
 from localai.pipeline import Pipeline, _play_sound_async
 from localai.registers import RING_SIZE, preview
+from localai.selection import ax_trusted, prompt_ax_trust, snapshot_factory
 from localai.wake_listener import (
     S_ARMED,
     S_LISTENING,
@@ -98,6 +99,15 @@ class LocalAIApp(rumps.App):
         self._registers_page_item = rumps.MenuItem(
             "Open Registers", callback=self._open_registers_page
         )
+        self._inbox_item = rumps.MenuItem(
+            "Open Inbox", callback=self._open_inbox
+        )
+        # Selection-input skills need Accessibility. The System Settings
+        # picker can't add a hidden-.venv symlinked python, so the app
+        # registers itself via the AX prompt instead (selection.py).
+        self._ax_item = rumps.MenuItem(
+            "Enable Selection Access…", callback=self._prompt_ax
+        )
 
         # Register HUD — one row per ring register (docs/registers.md).
         # Rows show a preview of the register's content; clicking a
@@ -120,7 +130,9 @@ class LocalAIApp(rumps.App):
             self._cancel_item,
             self._registers_menu,
             self._registers_page_item,
+            self._inbox_item,
             self._annotate_item,
+            self._ax_item,
             None,
             rumps.MenuItem("Quit", callback=self._quit),
         ]
@@ -203,6 +215,12 @@ class LocalAIApp(rumps.App):
             # listener.
             prefix_stt=self.pipeline.prefix_stt,
             match_trigger=self.pipeline.match_trigger,
+            # Freeze clipboard/selection at wake-fire so copying the next
+            # snippet during STT/classify can't contaminate the command
+            # that's still in flight (selection.py has the full analysis).
+            snapshot_factory=snapshot_factory(
+                self.pipeline.wants_selection_snapshot
+            ),
         )
         self._wake_listener.start()
 
@@ -342,7 +360,11 @@ class LocalAIApp(rumps.App):
     # ── callbacks ────────────────────────────────────────────────────────
 
     def _on_command_audio(
-        self, audio: np.ndarray, uid: int, match: TriggerMatch | None
+        self,
+        audio: np.ndarray,
+        uid: int,
+        match: TriggerMatch | None,
+        snapshot: dict | None = None,
     ) -> None:
         """Runs on the WakeListener worker thread. `uid` is minted by the
         listener and shared with the data log, so menu rows and
@@ -366,7 +388,9 @@ class LocalAIApp(rumps.App):
             AppHelper.callAfter(self._update_utterance_item, uid, status)
 
         try:
-            self.pipeline.process_command(audio, on_status, uid=uid, match=match)
+            self.pipeline.process_command(
+                audio, on_status, uid=uid, match=match, snapshot=snapshot
+            )
         finally:
             AppHelper.callAfter(self._remove_utterance_item, uid)
 
@@ -391,6 +415,30 @@ class LocalAIApp(rumps.App):
             webbrowser.open(f"{base}/annotate")
         except Exception:
             logger.exception("failed to open annotator URL")
+
+    def _prompt_ax(self, _sender: rumps.MenuItem) -> None:
+        """Register this process in the Accessibility list via the system
+        prompt. Already trusted → confirm; not yet → the dialog appears,
+        the user flips the toggle, then restarts the menu app."""
+        from localai.cli_dispatch import _notify
+        if ax_trusted():
+            _notify("LocalAI", "Selection access already granted ✓")
+            return
+        prompt_ax_trust()
+        _notify(
+            "LocalAI",
+            "Włącz przełącznik przy localai-python w Accessibility, "
+            "potem zrestartuj LocalAI (kickstart).",
+        )
+
+    def _open_inbox(self, _sender: rumps.MenuItem) -> None:
+        """Open the server's /inbox — queued results of background skills
+        (flashcards, explanations, fact-checks) for later review."""
+        base = os.environ.get("LOCALAI_SERVER", "http://127.0.0.1:8765").rstrip("/")
+        try:
+            webbrowser.open(f"{base}/inbox")
+        except Exception:
+            logger.exception("failed to open inbox URL")
 
     def _open_registers_page(self, _sender: rumps.MenuItem) -> None:
         """Open the server's /registers web console — same RegisterFile

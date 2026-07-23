@@ -113,6 +113,24 @@ def intent_fast(url: str, text: str) -> dict[str, Any]:
         return r.json()
 
 
+def inbox_add(
+    url: str, *, skill: str, snippet: str, transcript: str, response: str,
+    uid: int | None = None,
+) -> dict[str, Any]:
+    """Queue an LLM-skill result in the server-side inbox (`output: inbox`).
+    The server owns inbox.jsonl; the menu app never writes it directly."""
+    with _client(url) as c:
+        body: dict[str, Any] = {
+            "skill": skill, "snippet": snippet,
+            "transcript": transcript, "response": response,
+        }
+        if uid is not None:
+            body["uid"] = uid
+        r = c.post("/inbox/add", json=body)
+        r.raise_for_status()
+        return r.json()
+
+
 def skill_classify(url: str, text: str) -> dict[str, Any]:
     """Classify the user's command into a loaded skill name (or 'none').
 

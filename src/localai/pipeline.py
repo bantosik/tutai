@@ -458,6 +458,24 @@ class Pipeline:
             payload=_payload_from_skill(skill, match.pattern, match.prefix_match),
         )
 
+    def wants_selection_snapshot(self) -> bool:
+        """True when any active kind:llm skill declares `selection` in its
+        inputs. Gates the selection tier of the wake-time context snapshot —
+        the synth-⌘C fallback is intrusive enough that we only run it when
+        some loaded skill can actually consume the result. Evaluated per
+        wake (registry hot-reloads)."""
+        try:
+            for name in self._skills.names():
+                s = self._skills.get(name)
+                if (
+                    s is not None and s.is_active and s.kind == "llm"
+                    and "selection" in (s.dispatch.get("inputs") or [])
+                ):
+                    return True
+        except Exception:
+            logger.exception("wants_selection_snapshot check failed")
+        return False
+
     def load_models(self, on_status: StatusCallback | None = None) -> None:
         """Prepare models. In server mode, poll /health with exponential
         backoff (1s → 10s cap) until it responds — keeps the menu app
@@ -525,6 +543,7 @@ class Pipeline:
         on_status: StatusCallback | None = None,
         uid: int = -1,
         match: TriggerMatch | None = None,
+        snapshot: dict | None = None,
     ) -> None:
         """STT → (intent → dispatch | trigger short-circuit) on a pre-captured
         float32 audio buffer.
@@ -537,6 +556,12 @@ class Pipeline:
         STT (None if no trigger matched). When set, intent classification
         is skipped entirely — the trigger payload directly determines the
         action.
+
+        `snapshot` is the wake-time clipboard/selection dict captured by
+        WakeListener (selection.ContextSnapshot). LLM skills read their
+        clipboard/selection inputs from it instead of live — so copying
+        something new while an earlier command is still in STT/classify
+        can't contaminate that command. None (ad-hoc callers) = live reads.
         """
         with self._lock:
             phases = Phases("dispatch")
@@ -580,7 +605,7 @@ class Pipeline:
             # (today: dictation). We already know the action — skip every
             # classifier and dispatch directly.
             if match is not None:
-                self._dispatch_trigger(text, match, uid, on_status, phases)
+                self._dispatch_trigger(text, match, uid, on_status, phases, snapshot)
                 return
 
             if on_status:
@@ -616,6 +641,7 @@ class Pipeline:
             if intent_name == "skill" and "skill_match" in intent_data:
                 self._dispatch_trigger(
                     text, intent_data["skill_match"], uid, on_status, phases,
+                    snapshot,
                 )
                 return
 
@@ -681,6 +707,7 @@ class Pipeline:
         uid: int,
         on_status: StatusCallback | None,
         phases: Phases,
+        snapshot: dict | None = None,
     ) -> None:
         """Short-circuit dispatch path for skill-trigger-matched utterances.
 
@@ -753,6 +780,7 @@ class Pipeline:
                         backend=payload.get("backend"),
                         prompt_template=payload.get("body", "") or "",
                         transcript_body=body,
+                        snapshot=snapshot,
                     )
                     # _handle_llm_skill routes the response to its declared
                     # output sinks (clipboard / notification / speak) and
@@ -1097,6 +1125,7 @@ class Pipeline:
         backend: str | None,
         prompt_template: str,
         transcript_body: str,
+        snapshot: dict | None = None,
     ) -> tuple[str, bool]:
         """Execute an LLM-driven skill: collect declared inputs, render
         the prompt template, call the LLM, route the response to the
@@ -1106,14 +1135,26 @@ class Pipeline:
         this to suppress the success-cue sound, since the spoken response
         is itself the indicator).
 
+        `snapshot`, when present, is the wake-time clipboard/selection
+        capture (see selection.py) — preferred over live reads so long
+        STT/classify phases can't pick up a clipboard the user changed
+        after speaking.
+
         Inputs available via `inputs:` in skill frontmatter:
           - `transcript`  — the user's words after the trigger prefix
-          - `clipboard`   — current pbpaste content
+          - `clipboard`   — pbpaste content (wake-time snapshot if available)
+          - `selection`   — selected text at wake time (AX / synth ⌘C,
+                            see selection.py); falls back to clipboard
+                            when empty or unavailable, so the skill
+                            always has *something* to work on
           - `frontmost`   — name of frontmost macOS app (osascript)
         Output sinks via `output:` (combine with `+`):
           - `clipboard`     — pbcopy the response
           - `notification`  — show response in macOS notification (≤200 chars)
           - `speak`         — synthesize via Piper (server /tts) and play
+          - `inbox`         — queue in the server-side inbox (review later
+                              at /inbox; for background skills that must
+                              not interrupt reading)
           - (extensible: append-to-vault — TODO)
         """
         from localai.cli_dispatch import _notify
@@ -1123,18 +1164,36 @@ class Pipeline:
 
         # Collect inputs declared by the skill. Only the requested ones
         # are populated — saves a pbpaste / osascript call when the skill
-        # doesn't need that context.
+        # doesn't need that context. Wake-time snapshot wins over live
+        # reads; live reads remain the fallback for ad-hoc callers (CLI)
+        # that have no snapshot.
+        snap = snapshot or {}
         context: dict[str, str] = {"transcript": transcript_body}
-        if "clipboard" in inputs_spec:
-            try:
-                cp = subprocess.run(
-                    ["pbpaste"], capture_output=True, text=True,
-                    timeout=2.0, check=False,
-                )
-                context["clipboard"] = cp.stdout or ""
-            except Exception:
-                logger.exception("pbpaste failed for skill %s", skill_name)
-                context["clipboard"] = ""
+        if "clipboard" in inputs_spec or "selection" in inputs_spec:
+            if "clipboard" in snap:
+                context["clipboard"] = snap["clipboard"]
+            else:
+                try:
+                    cp = subprocess.run(
+                        ["pbpaste"], capture_output=True, text=True,
+                        timeout=2.0, check=False,
+                    )
+                    context["clipboard"] = cp.stdout or ""
+                except Exception:
+                    logger.exception("pbpaste failed for skill %s", skill_name)
+                    context["clipboard"] = ""
+        if "selection" in inputs_spec:
+            sel = snap.get("selection")
+            if sel is None:
+                from localai.selection import read_selection
+                try:
+                    sel = read_selection()
+                except Exception:
+                    logger.exception("selection read failed for skill %s", skill_name)
+                    sel = ""
+            # Empty selection → clipboard, so "copy → speak" keeps working
+            # for users without the Accessibility grant.
+            context["selection"] = sel or context.get("clipboard", "")
         if "frontmost" in inputs_spec:
             try:
                 fm = subprocess.run(
@@ -1187,9 +1246,53 @@ class Pipeline:
                 )
             except Exception:
                 logger.exception("pbcopy failed for skill %s", skill_name)
+        # What the skill actually worked on — selection when it had one,
+        # clipboard otherwise. Feeds the inbox `snippet` field and the
+        # empty-result diagnostics.
+        source_snippet = context.get("selection") or context.get("clipboard", "")
+
+        inbox_note = ""
+        if "inbox" in output_spec and (not response or response.strip() in ("[]", "{}")):
+            # Empty result — usually a stale/partial clipboard (the skill
+            # prompts return [] when there's nothing to work with). Don't
+            # queue noise; instead tell the user what the model actually
+            # saw so they can re-copy and retry.
+            snip = source_snippet.strip()
+            inbox_note = (
+                f"pusty wynik — w schowku było: „{snip[:60]}”" if snip
+                else "pusty wynik — schowek był pusty"
+            )
+        elif "inbox" in output_spec:
+            # Queue in the server-side inbox. The clipboard snapshot taken
+            # above is the "source snippet" — what the user had selected
+            # when they spoke. On failure fall back to pbcopy so a slow
+            # LLM answer is never silently lost.
+            try:
+                client.inbox_add(
+                    self.server_url,
+                    skill=skill_name,
+                    snippet=source_snippet,
+                    transcript=transcript_body,
+                    response=response,
+                )
+                inbox_note = "w inboxie ✓"
+            except Exception:
+                logger.exception("inbox_add failed for skill %s", skill_name)
+                try:
+                    subprocess.run(
+                        ["pbcopy"], input=response, text=True,
+                        timeout=2.0, check=False,
+                    )
+                except Exception:
+                    logger.exception("fallback pbcopy failed for skill %s", skill_name)
+                inbox_note = "inbox niedostępny — wynik w schowku"
         if "notification" in output_spec or output_spec == "notification":
             preview = response[:200]
             _notify(f"LocalAI: {skill_name}", preview)
+        elif "inbox" in output_spec:
+            # Inbox sinks stay quiet by design — just a short "queued"
+            # confirmation so the user can keep reading.
+            _notify(f"LocalAI: {skill_name}", inbox_note)
         elif output_spec == "clipboard":
             # Clipboard-only: still flash a brief notification with a tiny
             # preview so the user knows it's done.

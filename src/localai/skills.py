@@ -115,6 +115,10 @@ def required_permissions(dispatch: dict[str, Any]) -> set[str]:
     output = str(dispatch.get("output", "") or "")
     if "clipboard" in inputs:
         base.add("clipboard.read")
+    if "selection" in inputs:
+        # Selection falls back to the clipboard when empty/unavailable,
+        # so it implies clipboard.read as well.
+        base.update({"selection.read", "clipboard.read"})
     if "frontmost" in inputs:
         base.add("frontmost.read")
     # Output is a string; "clipboard+notification" should grant both.
@@ -124,6 +128,9 @@ def required_permissions(dispatch: dict[str, Any]) -> set[str]:
         base.add("notify")
     if "vault" in output:
         base.add("vault.write")
+    if "inbox" in output:
+        # inbox sinks also flash a brief "queued" notification.
+        base.update({"inbox.write", "notify"})
     if "speak" in output:
         base.add("tts.synthesize")
     return base
