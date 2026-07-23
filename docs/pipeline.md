@@ -220,7 +220,10 @@ Reads `dispatch.kind` from skill frontmatter:
      synth-⌘C fallback (only when AX is trusted but empty, e.g. Chromium);
      empty/unavailable → falls back to `clipboard`. Needs the menu-app
      python to be Accessibility-trusted; degrades to clipboard without it.
-   - `frontmost`: `osascript` to get frontmost app name
+   - `frontmost`: frontmost app + front window title (`"App — Title"`,
+     `selection.read_frontmost`; window title needs the Accessibility
+     grant, degrades to bare app name without it). Snapshotted at wake
+     time like clipboard/selection (`Pipeline.wants_frontmost_snapshot`).
 
    **Wake-time snapshot** ([`selection.py`](../src/localai/selection.py)):
    WakeListener freezes clipboard+selection the moment the wake word
@@ -406,7 +409,7 @@ permissions:
 Prompt template here. Use placeholders:
 - {transcript} — what the user said after the trigger prefix
 - {clipboard} — pbpaste content
-- {frontmost} — name of frontmost macOS app
+- {frontmost} — frontmost macOS app + front window title ("App — Title")
 
 Reguły:
 - Be specific about output format.

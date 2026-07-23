@@ -219,7 +219,8 @@ class LocalAIApp(rumps.App):
             # snippet during STT/classify can't contaminate the command
             # that's still in flight (selection.py has the full analysis).
             snapshot_factory=snapshot_factory(
-                self.pipeline.wants_selection_snapshot
+                self.pipeline.wants_selection_snapshot,
+                self.pipeline.wants_frontmost_snapshot,
             ),
         )
         self._wake_listener.start()

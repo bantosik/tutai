@@ -155,8 +155,45 @@ def read_selection() -> str:
     return read_selection_ax() or read_selection_synth_copy()
 
 
+_FRONTMOST_SCRIPT = """
+tell application "System Events"
+    set p to first application process whose frontmost is true
+    set appName to name of p
+    set winTitle to ""
+    try
+        set winTitle to name of front window of p
+    end try
+end tell
+if winTitle is not "" then
+    set appName to appName & " — " & winTitle
+end if
+appName
+"""
+
+
+def read_frontmost() -> str:
+    """Frontmost app name plus its front window title, formatted
+    "App — Title" (e.g. "Safari — Attention Is All You Need | arXiv").
+    The window title is where the knowledge-work signal lives: browser
+    tab = article title, document window = file name, Mail = subject.
+    Reading it via System Events needs the Accessibility grant the app
+    bundle already holds for selection; without it the AppleScript `try`
+    swallows the error and we degrade to the bare app name — the exact
+    pre-window-title behaviour, no new failure mode."""
+    try:
+        cp = subprocess.run(
+            ["osascript", "-e", _FRONTMOST_SCRIPT],
+            capture_output=True, text=True, timeout=2.0, check=False,
+        )
+        return (cp.stdout or "").strip()
+    except Exception:
+        logger.exception("frontmost read failed")
+        return ""
+
+
 class ContextSnapshot:
-    """Clipboard (+ optional selection) captured on a daemon thread.
+    """Clipboard (+ optional selection and frontmost window) captured on
+    a daemon thread.
 
     `start()` returns immediately — safe to call from the audio callback
     path. `wait()` blocks until capture finished (or timeout) and returns
@@ -167,13 +204,17 @@ class ContextSnapshot:
     def __init__(
         self,
         include_selection: bool,
+        include_frontmost: bool = False,
         *,
         clipboard_reader: Callable[[], str] = read_clipboard,
         selection_reader: Callable[[], str] = read_selection,
+        frontmost_reader: Callable[[], str] = read_frontmost,
     ) -> None:
         self._include_selection = include_selection
+        self._include_frontmost = include_frontmost
         self._read_clipboard = clipboard_reader
         self._read_selection = selection_reader
+        self._read_frontmost = frontmost_reader
         self._done = threading.Event()
         self._data: dict[str, str] = {}
 
@@ -183,9 +224,14 @@ class ContextSnapshot:
 
     def _capture(self) -> None:
         try:
-            # Clipboard FIRST — synth-copy temporarily rewrites the
-            # pasteboard, so the order guarantees our snapshot holds what
-            # the user actually had.
+            # Frontmost first — it's the most volatile (a cmd-tab during
+            # the 2-8s STT/classify window changes it) and reading it
+            # doesn't disturb the pasteboard. Then clipboard BEFORE
+            # selection — synth-copy temporarily rewrites the pasteboard,
+            # so the order guarantees our snapshot holds what the user
+            # actually had.
+            if self._include_frontmost:
+                self._data["frontmost"] = self._read_frontmost()
             self._data["clipboard"] = self._read_clipboard()
             if self._include_selection:
                 self._data["selection"] = self._read_selection()
@@ -200,14 +246,23 @@ class ContextSnapshot:
         return dict(self._data)
 
 
-def snapshot_factory(include_selection_fn: Callable[[], bool]) -> Callable[[], Any]:
+def snapshot_factory(
+    include_selection_fn: Callable[[], bool],
+    include_frontmost_fn: Callable[[], bool] | None = None,
+) -> Callable[[], Any]:
     """Factory for WakeListener: each call starts a fresh snapshot.
-    `include_selection_fn` is evaluated per wake (registry hot-reloads —
-    a selection skill may appear/disappear between utterances)."""
+    The include fns are evaluated per wake (registry hot-reloads —
+    a selection/frontmost skill may appear/disappear between utterances)."""
     def _make() -> ContextSnapshot:
         try:
-            include = bool(include_selection_fn())
+            include_sel = bool(include_selection_fn())
         except Exception:
-            include = False
-        return ContextSnapshot(include).start()
+            include_sel = False
+        include_fm = False
+        if include_frontmost_fn is not None:
+            try:
+                include_fm = bool(include_frontmost_fn())
+            except Exception:
+                include_fm = False
+        return ContextSnapshot(include_sel, include_fm).start()
     return _make

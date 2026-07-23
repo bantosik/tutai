@@ -476,6 +476,24 @@ class Pipeline:
             logger.exception("wants_selection_snapshot check failed")
         return False
 
+    def wants_frontmost_snapshot(self) -> bool:
+        """True when any active kind:llm skill declares `frontmost` in its
+        inputs. Gates the frontmost tier of the wake-time context snapshot —
+        frontmost is the most volatile input (a cmd-tab during STT/classify
+        changes it), so freezing it at wake keeps the "what you had when
+        you summoned the assistant" rule. Evaluated per wake."""
+        try:
+            for name in self._skills.names():
+                s = self._skills.get(name)
+                if (
+                    s is not None and s.is_active and s.kind == "llm"
+                    and "frontmost" in (s.dispatch.get("inputs") or [])
+                ):
+                    return True
+        except Exception:
+            logger.exception("wants_frontmost_snapshot check failed")
+        return False
+
     def load_models(self, on_status: StatusCallback | None = None) -> None:
         """Prepare models. In server mode, poll /health with exponential
         backoff (1s → 10s cap) until it responds — keeps the menu app
@@ -988,14 +1006,9 @@ class Pipeline:
                 logger.exception("pbpaste failed for skill %s", skill_name)
                 context["clipboard"] = ""
         if "frontmost" in inputs_spec:
+            from localai.selection import read_frontmost
             try:
-                fm = subprocess.run(
-                    ["osascript", "-e",
-                     'tell application "System Events" to get name of first '
-                     'application process whose frontmost is true'],
-                    capture_output=True, text=True, timeout=2.0, check=False,
-                )
-                context["frontmost"] = (fm.stdout or "").strip()
+                context["frontmost"] = read_frontmost()
             except Exception:
                 logger.exception("frontmost lookup failed for skill %s", skill_name)
                 context["frontmost"] = ""
@@ -1147,7 +1160,9 @@ class Pipeline:
                             see selection.py); falls back to clipboard
                             when empty or unavailable, so the skill
                             always has *something* to work on
-          - `frontmost`   — name of frontmost macOS app (osascript)
+          - `frontmost`   — frontmost app + front window title
+                            ("App — Title"; wake-time snapshot when
+                            available, see selection.read_frontmost)
         Output sinks via `output:` (combine with `+`):
           - `clipboard`     — pbcopy the response
           - `notification`  — show response in macOS notification (≤200 chars)
@@ -1195,17 +1210,15 @@ class Pipeline:
             # for users without the Accessibility grant.
             context["selection"] = sel or context.get("clipboard", "")
         if "frontmost" in inputs_spec:
-            try:
-                fm = subprocess.run(
-                    ["osascript", "-e",
-                     'tell application "System Events" to get name of first '
-                     'application process whose frontmost is true'],
-                    capture_output=True, text=True, timeout=2.0, check=False,
-                )
-                context["frontmost"] = (fm.stdout or "").strip()
-            except Exception:
-                logger.exception("frontmost lookup failed for skill %s", skill_name)
-                context["frontmost"] = ""
+            fm = snap.get("frontmost")
+            if fm is None:
+                from localai.selection import read_frontmost
+                try:
+                    fm = read_frontmost()
+                except Exception:
+                    logger.exception("frontmost lookup failed for skill %s", skill_name)
+                    fm = ""
+            context["frontmost"] = fm
 
         # Render template — every {key} placeholder gets substituted with
         # the corresponding context value. Missing keys leave the

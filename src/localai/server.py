@@ -1396,14 +1396,10 @@ def _srv_notify(title: str, message: str) -> None:
 
 
 def _srv_frontmost() -> str:
-    import subprocess
-    cp = subprocess.run(
-        ["osascript", "-e",
-         'tell application "System Events" to get name of first '
-         'application process whose frontmost is true'],
-        capture_output=True, text=True, timeout=2.0, check=False,
-    )
-    return (cp.stdout or "").strip()
+    # App name + front window title ("App — Title"); degrades to bare
+    # app name without the Accessibility grant. Shared with the voice path.
+    from localai.selection import read_frontmost
+    return read_frontmost()
 
 
 class SkillRunRequest(BaseModel):

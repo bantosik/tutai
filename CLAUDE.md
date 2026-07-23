@@ -50,7 +50,7 @@ After a code change to anything inside `src/localai/`:
 |--------------------------------------|------------------------------------------------------------|
 | `app.py`, `wake_listener.py`, `pipeline.py`, `cli_dispatch.py`, `intent_prompts.py`, `datalog.py` | menu bar |
 | `server.py`, `registers_ui.py`, `composer.py`, `inbox.py`, `inbox_ui.py`, `intent_prompts.py`, anything imported by the server | server |
-| `intent_prompts.py`, `registers.py` (used by both) | both                                          |
+| `intent_prompts.py`, `registers.py`, `selection.py` (used by both) | both                          |
 | `clients/streamdeck/src/*`             | `cd clients/streamdeck && npm run pack && open com.localai.registers.streamDeckPlugin` (reinstalls the deck plugin) |
 | `~/.config/localai/config.yaml`      | both                                                       |
 
