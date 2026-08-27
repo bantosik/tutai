@@ -129,7 +129,13 @@ is the only writer — menu app POSTs `/inbox/add`).
 
 - Tabs New / Done / Archived / All + per-skill filter; polls every 5s.
 - Responses that parse as JSON `[{front, back, example?}]` render as
-  flashcard rows; "Export Anki TSV" downloads the visible selection.
+  flashcard rows; "Export Anki TSV (N)" downloads every not-yet-exported
+  flashcard (regardless of tab/skill filter; explanations etc. never
+  export) and stamps those items `exported` so the next export only
+  picks up new cards. "incl. exported" rebuilds the full deck instead.
+  "Edit" on a flashcard item makes the cells editable in place (Save
+  clears the exported stamp so the fix re-exports; emptying front+back
+  drops the card).
 - Everything else renders as plain text — new inbox skills need zero UI
   changes.
 

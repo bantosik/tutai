@@ -35,10 +35,12 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Fields an update op may change. Everything else (skill, snippet,
-# response, ts) is immutable after add — the inbox curates results, it
-# doesn't edit them.
-_MUTABLE_FIELDS = ("status", "starred", "note")
+# Fields an update op may change. Everything else (skill, snippet, ts)
+# is immutable after add. `response` is mutable so the /inbox UI can fix
+# up LLM output (e.g. edit flashcards before export). `exported` holds
+# the ISO timestamp of the Anki export that included the item ("" /
+# absent = never exported).
+_MUTABLE_FIELDS = ("status", "starred", "note", "response", "exported")
 
 VALID_STATUSES = ("new", "done", "archived")
 
@@ -96,6 +98,20 @@ class InboxStore:
             return False
         self._append({"op": "update", "id": item_id, "ts": _now_iso(), **fields})
         return True
+
+    def mark_exported(self, ids: list[str]) -> int:
+        """Stamp items as included in an export batch (one timestamp for
+        the whole batch). Unknown ids are skipped. Returns count marked."""
+        known = {i["id"] for i in self.items()}
+        ts = _now_iso()
+        marked = 0
+        for item_id in ids:
+            if item_id in known:
+                self._append(
+                    {"op": "update", "id": item_id, "ts": ts, "exported": ts}
+                )
+                marked += 1
+        return marked
 
     def delete(self, item_id: str) -> bool:
         if item_id not in {i["id"] for i in self.items()}:

@@ -1509,10 +1509,16 @@ class InboxUpdateRequest(BaseModel):
     status: str | None = None
     starred: bool | None = None
     note: str | None = None
+    response: str | None = None
+    exported: str | None = None  # "" clears the stamp (edited after export)
 
 
 class InboxDeleteRequest(BaseModel):
     id: str
+
+
+class InboxMarkExportedRequest(BaseModel):
+    ids: list[str]
 
 
 @app.get("/inbox")
@@ -1543,11 +1549,22 @@ async def inbox_add(req: InboxAddRequest) -> dict[str, Any]:
 async def inbox_update(req: InboxUpdateRequest) -> dict[str, Any]:
     m = _models_or_500()
     changes = {k: v for k, v in
-               (("status", req.status), ("starred", req.starred), ("note", req.note))
+               (("status", req.status), ("starred", req.starred), ("note", req.note),
+                ("response", req.response), ("exported", req.exported))
                if v is not None}
     if not m.inbox.update(req.id, **changes):
         raise HTTPException(status_code=404, detail=f"unknown id or no valid change: {req.id}")
     return {"ok": True}
+
+
+@app.post("/inbox/mark-exported")
+async def inbox_mark_exported(req: InboxMarkExportedRequest) -> dict[str, Any]:
+    """Stamp a batch of items as included in an Anki export, so the next
+    export skips them by default (UI sends the ids it just downloaded)."""
+    m = _models_or_500()
+    marked = m.inbox.mark_exported(req.ids)
+    logger.info("[inbox] mark-exported %d/%d", marked, len(req.ids))
+    return {"ok": True, "marked": marked}
 
 
 @app.post("/inbox/delete")
