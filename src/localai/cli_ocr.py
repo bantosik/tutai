@@ -68,6 +68,16 @@ def _main() -> int:
     if not args.image.exists():
         print(f"Error: file not found: {args.image}", file=sys.stderr)
         return 1
+    # Probe with a real open(): TCC denies protected locations (iCloud Drive,
+    # Desktop/Documents/Downloads) at open(2) while stat(2) and access(2) still
+    # succeed, so nothing cheaper detects it. Without this the failure surfaces
+    # from inside client.ocr() and gets reported as "Server call failed".
+    try:
+        with open(args.image, "rb"):
+            pass
+    except OSError as exc:
+        print(f"Error: cannot read {args.image}: {exc.strerror}", file=sys.stderr)
+        return 1
 
     # Server fast-path
     from localai.client import get_server_url
@@ -81,10 +91,11 @@ def _main() -> int:
         except Exception as exc:
             print(f"Server call failed: {exc}", file=sys.stderr)
             return 1
+        plain_text = result["text"]
         if args.format == "json":
             output = json.dumps(result["blocks"], ensure_ascii=False, indent=2)
         else:
-            output = result["text"]
+            output = plain_text
     else:
         try:
             with measure("cli.ocr.recognize") as m:
@@ -99,6 +110,7 @@ def _main() -> int:
             print(f"OCR failed: {exc}", file=sys.stderr)
             return 1
 
+        plain_text = "\n".join(b.text for b in blocks)
         if args.format == "json":
             output = json.dumps(
                 [
@@ -113,7 +125,7 @@ def _main() -> int:
                 indent=2,
             )
         else:
-            output = "\n".join(b.text for b in blocks)
+            output = plain_text
 
     if args.output:
         args.output.write_text(output, encoding="utf-8")
@@ -122,9 +134,8 @@ def _main() -> int:
         print(output)
 
     if args.copy:
-        plain = "\n".join(b.text for b in blocks) if args.format == "json" else output
         proc = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)
-        proc.communicate(plain.encode("utf-8"))
+        proc.communicate(plain_text.encode("utf-8"))
         print("Copied to clipboard.", file=sys.stderr)
 
     return 0
