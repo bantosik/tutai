@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from localai.config import AppConfig, FeedbackConfig, _dict_to_config
@@ -30,6 +31,7 @@ def test_feedback_config_fields() -> None:
         assert hasattr(fb, field), f"FeedbackConfig lost field {field!r}"
 
 
+@pytest.mark.macos
 def test_default_sounds_exist() -> None:
     """Defaults point at /System/Library/Sounds/*.aiff — verify the files
     actually exist on this macOS install. A future macOS could drop one;

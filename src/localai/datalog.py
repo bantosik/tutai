@@ -87,6 +87,12 @@ class DataLoggerProtocol(Protocol):
     """Subset of methods called from the pipeline. Both DataLogger and
     NullLogger implement this."""
 
+    # Mints the per-utterance id that joins menu rows to events.jsonl.
+    # wake_listener calls this through the protocol; it was missing from
+    # the contract even though both implementations provide it, so a third
+    # implementation written against the protocol would have broken the
+    # wake listener at runtime.
+    def next_uid(self) -> int: ...
     def wake_suppressed(self, *, score: float) -> None: ...
     def capture(
         self,

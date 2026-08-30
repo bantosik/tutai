@@ -33,18 +33,21 @@ Provides three things:
 # 1. Install (creates .venv, installs everything with Metal acceleration)
 make install
 
-# 2. Download default models (Mistral 7B + Piper voice, ~4.4 GB)
-make download-models
-
-# 3. Set up your config
+# 2. Set up your config FIRST — step 3 reads it to decide what to fetch
 mkdir -p ~/.config/localai
 cp config.example.yaml ~/.config/localai/config.yaml
-# Edit paths if needed
+# Edit models.tts_model, models.llm_remote_model, etc. to taste
 
-# 4. Try the CLI
+# 3. Fetch the TTS voice your config names (~64 MB) and report on the rest
+make models
+
+# 4. Verify this machine can actually run it (models, agents, oMLX, permissions)
+make doctor
+
+# 5. Try the CLI
 .venv/bin/localai-transcribe path/to/audio.m4a
 
-# 5. Run the menu bar app (requires Accessibility + Microphone permissions)
+# 6. Run the menu bar app (requires Accessibility + Microphone permissions)
 make run
 ```
 
@@ -196,7 +199,7 @@ You can also click items in the menu to trigger dictation/assistant manually (ha
 | `cli_llm.py` | `localai-llm` entrypoint |
 | `permissions.py` | Accessibility/microphone checks |
 | `config.py` | YAML config loader (`~/.config/localai/config.yaml`) |
-| `models.py` | Default-model URLs and the `download_models.py` script |
+| `models.py` | Piper URL derivation, `provision_models()`, and model-path validation |
 
 ### Threading
 
@@ -245,18 +248,45 @@ Disable all timing output with `LOCALAI_TIMING=0` (e.g. for benchmarks where std
 
 ## Models
 
-### What gets downloaded and from where
+### Where each model comes from
 
-`make download-models` downloads to `~/.local/share/localai/models/`:
+Models reach this machine three different ways. Conflating them is what made
+the old `make download-models` misleading — it fetched a 4.4 GB LLM the config
+had already deprecated, and the wrong TTS voice.
 
-| Component | File | Size | Source | License |
-|-----------|------|------|--------|---------|
-| **LLM (default)** | `mistral-7b-instruct-v0.3.Q4_K_M.gguf` | ~4.4 GB | [`TheBloke/Mistral-7B-Instruct-v0.2-GGUF`](https://huggingface.co/TheBloke/Mistral-7B-Instruct-v0.2-GGUF) on Hugging Face | Apache 2.0 |
-| **TTS voice** | `en_US-amy-medium.onnx` (+ `.json`) | ~64 MB | [`rhasspy/piper-voices`](https://huggingface.co/rhasspy/piper-voices) on Hugging Face | MIT |
-| **STT model** | (managed by `faster-whisper`) | varies | `Systran/faster-whisper-*` on Hugging Face — auto-downloaded on first use, cached in `~/.cache/huggingface/` | MIT |
-| **VAD model** | `silero_vad.onnx` | ~2 MB | [`snakers4/silero-vad`](https://github.com/snakers4/silero-vad) on GitHub | MIT |
+| Model | Used for | Provisioned by | Size |
+|-------|----------|----------------|------|
+| Piper voice (e.g. `pl_PL-gosia-medium`) | TTS | **`make models`** — this repo. The URL is derived from `models.tts_model`, so it always fetches the voice your config names | ~64 MB |
+| Whisper (e.g. `mlx-community/whisper-large-v3-turbo`) | STT | **automatic** on first use → `~/.cache/huggingface/hub/` | ~1.5 GB |
+| openWakeWord (e.g. `hey_jarvis`) | wake word | **automatic** — ships inside the installed package | ~2 MB |
+| `silero_vad.onnx` | end-of-speech detection | **automatic** on first capture → models dir | ~2 MB |
+| `llm_remote_model` (e.g. `Qwen2.5-32B-Instruct-4bit`) | LLM | **oMLX**, from its own store at `~/.omlx/models` | ~18 GB |
+| `llm_intent_fast_model` (e.g. `gemma-4-e4b-it-4bit`) | fast intent classification | **oMLX** | ~4 GB |
 
-The Mistral default came from the original plan; **Llama 3.1 8B is strongly recommended** if you actually need the LLM to follow system prompts (see below).
+```bash
+make models    # fetch what this repo owns; report the status of the rest
+make doctor    # verify all three classes, including that oMLX has the models
+```
+
+**oMLX is a separate service** (Homebrew) and this repo never provisions it.
+It has no `pull` subcommand — it serves any subdirectory of its model dir that
+contains `config.json` + `*.safetensors`, so weights go in like this:
+
+```bash
+hf download mlx-community/Qwen2.5-32B-Instruct-4bit \
+  --local-dir ~/.omlx/models/Qwen2.5-32B-Instruct-4bit
+omlx start
+```
+
+`localai-doctor` checks that oMLX is listening and that both configured models
+are present, and prints exactly this command when one is missing. It probes
+oMLX **without credentials** — an unauthenticated 401 already proves the
+server is up — so it never reads the API key in `~/.omlx/settings.json`.
+
+**No LLM is downloaded automatically any more.** `llm_backend: remote` is the
+supported path; the in-process llama-cpp GGUF backend is deprecated. If you
+are reviving it, fetch a GGUF manually as described below and set
+`models.llm_model`.
 
 ### Adding a different LLM
 

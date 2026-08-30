@@ -90,11 +90,28 @@ cat > "$PLIST_PATH" <<EOF
 </plist>
 EOF
 
+# Truncate the agent log. launchd appends forever and never rotates, so a
+# fresh install would otherwise inherit every past run's output — including
+# old crash loops, which then look current to anyone reading the tail.
+: > /tmp/localai-app.log 2>/dev/null || true
+
 # Reload: bootout returns non-zero when the agent isn't currently loaded,
 # which is fine on a first-time install — silence it.
 launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
 launchctl bootstrap "${DOMAIN}" "$PLIST_PATH"
 launchctl kickstart -k "${DOMAIN}/${LABEL}"
+
+# Verify rather than assume. A kickstart "succeeds" even when the process
+# dies immediately and launchd respawns it forever — that exact failure went
+# unnoticed for twelve days after a `brew upgrade python`.
+echo
+echo "── verifying ────────────────────────────────────────────────────────"
+sleep 3
+if ! "$PROJECT_ROOT/.venv/bin/python" -m localai.doctor; then
+    echo
+    echo "✗ Install completed but the health check failed — see above." >&2
+    exit 1
+fi
 
 cat <<EOF
 
@@ -106,5 +123,7 @@ Useful commands (full list in CLAUDE.md):
   Stop:       launchctl bootout ${DOMAIN}/${LABEL}
   Status:     launchctl print ${DOMAIN}/${LABEL} | head -20
   Logs:       tail -f /tmp/localai-app.log
+  Health:     localai-doctor
+  Log scan:   localai-logscan --since-last
   Uninstall:  scripts/uninstall.sh
 EOF

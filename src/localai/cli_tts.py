@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import wave
 from pathlib import Path
 
 from localai.config import load_config
@@ -96,7 +97,6 @@ def _main() -> int:
         else:
             # Play through speakers
             import io
-            import wave
             import numpy as np
             import sounddevice as sd
             with wave.open(io.BytesIO(wav_bytes), "rb") as wf:

@@ -6,11 +6,11 @@ import subprocess
 import time
 
 from Quartz import (
-    CGEventCreateKeyboardEvent,
-    CGEventPost,
-    CGEventSetFlags,
-    kCGEventFlagMaskCommand,
-    kCGHIDEventTap,
+    CGEventCreateKeyboardEvent,  # pyright: ignore[reportAttributeAccessIssue]
+    CGEventPost,  # pyright: ignore[reportAttributeAccessIssue]
+    CGEventSetFlags,  # pyright: ignore[reportAttributeAccessIssue]
+    kCGEventFlagMaskCommand,  # pyright: ignore[reportAttributeAccessIssue]
+    kCGHIDEventTap,  # pyright: ignore[reportAttributeAccessIssue]
 )
 
 # macOS virtual key code for 'V'

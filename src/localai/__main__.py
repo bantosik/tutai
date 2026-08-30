@@ -25,7 +25,26 @@ def _acquire_single_instance_lock() -> IO[str] | None:
     return fd
 
 
+def _configure_logging() -> None:
+    """Attach a timestamped stderr handler to the root logger.
+
+    Without this, `logger.exception(...)` reaches Python's lastResort handler
+    and lands in the agent log as a bare traceback with no timestamp — which
+    makes it impossible to tell a failure that just happened from one months
+    old, in a log launchd never rotates. Diagnosing the resume-listening bug
+    cost real time for exactly this reason.
+    """
+    import logging
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+
+
 def main() -> None:
+    _configure_logging()
     lock = _acquire_single_instance_lock()
     if lock is None:
         print(

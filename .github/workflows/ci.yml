@@ -6,22 +6,39 @@ on:
   pull_request:
     branches: [main]
 
+# This workflow deliberately contains no check logic of its own — it installs
+# the project and calls scripts/ci.sh, which is the real gate. That inversion
+# is the point: "will CI pass?" is answerable locally, exactly, by running the
+# same script, instead of approximately by reading this file.
+#
+# It uses uv to build a `.venv` because that is what scripts/ci.sh and
+# [tool.pyright]'s venvPath both expect to find. It deliberately does NOT use
+# `uv sync`: the committed uv.lock is currently out of sync with
+# pyproject.toml (`uv lock --check` fails on main, independent of any recent
+# change), so `uv sync` would silently re-resolve every dependency on each
+# run. Switch to `uv sync --frozen` once the lock is regenerated — that is a
+# dependency-upgrade decision, not a CI one.
+#
+# Note you cannot run this workflow itself with `act`: act executes jobs in
+# Docker Linux containers and there is no macOS container image, so
+# `runs-on: macos-latest` cannot be reproduced. The suite genuinely needs
+# macOS (rumps/pyobjc, CoreAudio via sounddevice, /System/Library/Sounds,
+# afplay, osascript). Run `scripts/ci.sh` instead — it is the same thing.
+
 jobs:
-  lint:
+  ci:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          enable-cache: true
 
-      - name: Install ruff
-        run: pip install ruff
+      - name: Create the venv and install
+        run: |
+          uv venv
+          uv pip install -e ".[dev]"
 
-      - name: ruff check
-        run: ruff check .
-
-      # `ruff format --check .` is intentionally omitted: the existing
-      # codebase predates ruff format and would need a one-shot `ruff format`
-      # commit before this can be enforced. Add this step once that's done.
+      - name: Run the gate
+        run: scripts/ci.sh

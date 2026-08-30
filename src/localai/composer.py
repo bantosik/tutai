@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from localai.registers import RING_SIZE, RegisterError, _norm_name

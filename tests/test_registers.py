@@ -20,32 +20,7 @@ from localai.registers import (
 )
 
 
-@pytest.fixture()
-def regs(tmp_path: Path) -> RegisterFile:
-    return RegisterFile(path=tmp_path / "registers.json")
-
-
-def make_ctx(
-    clipboard: str = "",
-    llm_reply: str = "LLM-RESULT",
-    skills: dict[str, str] | None = None,
-) -> tuple[ExecContext, dict]:
-    """ExecContext with recording fakes. Returns (ctx, sink) where sink
-    captures clipboard writes, pastes, and LLM prompts."""
-    sink: dict = {"copied": [], "pasted": [], "prompts": []}
-
-    def _llm(prompt: str) -> str:
-        sink["prompts"].append(prompt)
-        return llm_reply
-
-    ctx = ExecContext(
-        clipboard_read=lambda: clipboard,
-        clipboard_write=lambda t: sink["copied"].append(t),
-        paste=lambda t: sink["pasted"].append(t),
-        llm=_llm,
-        skill_body=lambda name: (skills or {}).get(name),
-    )
-    return ctx, sink
+from tests.helpers import make_ctx  # noqa: E402
 
 
 def run(text: str, regs: RegisterFile, ctx: ExecContext) -> str:

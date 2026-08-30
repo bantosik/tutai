@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from Foundation import NSURL
-from Quartz import CIImage
+from Foundation import NSURL  # pyright: ignore[reportAttributeAccessIssue]
+from Quartz import CIImage  # pyright: ignore[reportAttributeAccessIssue]
 from Vision import (
-    VNImageRequestHandler,
-    VNRecognizeTextRequest,
-    VNRequestTextRecognitionLevelAccurate,
-    VNRequestTextRecognitionLevelFast,
+    VNImageRequestHandler,  # pyright: ignore[reportAttributeAccessIssue]
+    VNRecognizeTextRequest,  # pyright: ignore[reportAttributeAccessIssue]
+    VNRequestTextRecognitionLevelAccurate,  # pyright: ignore[reportAttributeAccessIssue]
+    VNRequestTextRecognitionLevelFast,  # pyright: ignore[reportAttributeAccessIssue]
 )
 
 

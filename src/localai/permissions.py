@@ -8,7 +8,7 @@ import subprocess
 def check_accessibility() -> bool:
     """Check if the current process has accessibility permissions."""
     try:
-        from ApplicationServices import AXIsProcessTrusted
+        from ApplicationServices import AXIsProcessTrusted  # pyright: ignore[reportAttributeAccessIssue]
 
         return AXIsProcessTrusted()
     except ImportError:

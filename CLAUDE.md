@@ -54,7 +54,15 @@ After a code change to anything inside `src/localai/`:
 | `clients/streamdeck/src/*`             | `cd clients/streamdeck && npm run pack && open com.localai.registers.streamDeckPlugin` (reinstalls the deck plugin) |
 | `~/.config/localai/config.yaml`      | both                                                       |
 
-Commands:
+This table is encoded in `scripts/which_agents.py`, which is the source of
+truth — `scripts/deploy.sh` and the Claude Code PostToolUse hook both read it,
+so neither depends on anyone remembering the table. Prefer:
+
+```bash
+scripts/deploy.sh          # restart only what your changes affect, then verify
+```
+
+Manual equivalents:
 
 ```bash
 # Menu bar (com.localai.menubar)
@@ -84,6 +92,52 @@ scripts/install.sh                                     # restore launchd-managed
 Single-instance lock at `~/.local/share/localai/app.lock` prevents two
 instances running at once. Manual `python -m localai` while the agent is
 loaded fails fast with a clear message.
+
+## Checks and operations
+
+Four entry points, in the order you reach for them:
+
+| Command | When | What |
+|---------|------|------|
+| `make check` | constantly, while developing (~1s) | ruff + tests, minus the `slow` marker. Also fires from the Claude Code Stop hook. |
+| `make ci` | end of a work session | The full gate. **This is exactly what `.github/workflows/ci.yml` runs** — the workflow only checks out, installs, and calls `scripts/ci.sh`. |
+| `make doctor` | after install, or when the app misbehaves | Is this machine set up to run LocalAI *right now*: bundle linkage + freshness + signing identity, both agents running and not crash-looping, server reachable, model paths present, config parses, log sizes — plus, when `llm_backend: remote`, that **oMLX** is listening and holds the models `llm_remote_model`/`llm_intent_fast_model` name. oMLX is verified, never provisioned (it is a separate Homebrew service with its own 45GB model store), and probed **without credentials**: an unauthenticated 401 already proves it is up, so doctor never reads `~/.omlx/settings.json`'s `auth` block. Exits non-zero on any failure; `scripts/install.sh` runs it automatically. Add `--full` to probe the microphone. |
+| `make types` | when touching typed code | pyright in `standard` mode, gated on a **ratchet**: `typing-baseline.json` records the per-file error count this repo tolerates, and `scripts/typecheck.py` fails only when a count *grows*. New code must be clean; existing debt can only shrink. After fixing something, `make types-update` re-records it. Included in `make ci`. |
+| `make monitor` | from time to time | `localai-logscan --since-last` — normalises log lines into shapes, subtracts a documented allowlist of benign patterns, and reports what is left: tracebacks, crash loops, and anything unexpected. Only shows what is new since the previous run. |
+
+**Running CI locally**: `scripts/ci.sh` *is* CI, so `make ci` answers the
+question exactly. `act` cannot run the workflow — it executes jobs in Docker
+Linux containers and there is no macOS image, while this suite needs macOS
+(rumps/pyobjc, CoreAudio, `/System/Library/Sounds`, `afplay`, `osascript`).
+
+**Typing**: ~94% of functions already carry return annotations, so pyright at
+`standard` mode was cheap to adopt — it found three latent `NameError` bugs
+(a name bound only on one branch, then used on another; the same shape as the
+`localai-ocr --copy` crash fixed in `fc61bfd`) and one `Protocol` that omitted
+a method its callers use. The ~30 remaining errors are friction with untyped
+third-party libraries (llama-cpp's overloaded returns, mlx-whisper's loose
+dict, silero's `SparseTensor`) and are recorded in the baseline rather than
+suppressed — a suppression is indistinguishable from a hidden bug. pyobjc
+import sites carry narrow `# pyright: ignore[reportAttributeAccessIssue]`
+comments because those bindings are generated dynamically and cannot be typed.
+
+Test markers: `slow` (real subprocess or sleep), `macos` (needs macOS
+frameworks or system files), `hardware` (touches real devices — never run
+unattended). `make check` excludes `slow`; `make ci` runs everything.
+
+## Claude Code hooks
+
+`.claude/settings.json` (committed; `.claude/settings.local.json` stays
+personal and gitignored) wires three advisory hooks — all exit 0 and never
+block:
+
+- **PostToolUse** → `.claude/hooks/lint-changed.sh` — ruff on just the edited file.
+- **PostToolUse** → `.claude/hooks/restart-reminder.sh` — names the agent that
+  change needs restarted, via `scripts/which_agents.py`.
+- **PostToolUse** → `.claude/hooks/typecheck-changed.py` — pyright on the edited
+  file (~0.7s), reporting only errors *beyond* its `typing-baseline.json` entry.
+- **Stop** → `.claude/hooks/fast-check.sh` — runs `scripts/check.sh`, silent
+  unless something fails.
 
 ## Logs
 

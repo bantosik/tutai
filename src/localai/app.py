@@ -12,7 +12,7 @@ import webbrowser
 import numpy as np
 import objc
 import rumps
-from AppKit import NSImage, NSObject
+from AppKit import NSImage, NSObject  # pyright: ignore[reportAttributeAccessIssue]
 from PyObjCTools import AppHelper
 
 from localai.config import AppConfig
@@ -42,7 +42,7 @@ class _ClickTarget(NSObject):
     """
 
     def initWithCallback_(self, callback):
-        self = objc.super(_ClickTarget, self).init()
+        self = objc.super(_ClickTarget, self).init()  # pyright: ignore[reportAttributeAccessIssue]
         if self is None:
             return None
         self._callback = callback
@@ -399,7 +399,16 @@ class LocalAIApp(rumps.App):
         if self._wake_listener is None:
             return
         if self._wake_listener.is_paused:
-            self._wake_listener.resume()
+            if not self._wake_listener.resume():
+                # The listener stayed PAUSED — say so instead of silently
+                # leaving a menu that claims "Resume Listening" forever.
+                from localai.cli_dispatch import _notify
+                _notify(
+                    "LocalAI",
+                    "Could not reopen the microphone. Check Sound → Input "
+                    "(a Bluetooth headset may have dropped its mic profile), "
+                    "then try Resume Listening again.",
+                )
         else:
             self._wake_listener.pause()
 

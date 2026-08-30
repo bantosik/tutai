@@ -1387,7 +1387,10 @@ async def annotate_export() -> Response:
 
 def _srv_notify(title: str, message: str) -> None:
     import subprocess
-    q = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
+
+    def q(s: str) -> str:
+        return s.replace("\\", "\\\\").replace('"', '\\"')
+
     subprocess.run(
         ["osascript", "-e",
          f'display notification "{q(message[:200])}" with title "{q(title)}"'],

@@ -41,7 +41,7 @@ import json
 import os
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -72,9 +72,14 @@ class RemoteEndpoint:
     discovered from `/v1/models` at load() time."""
 
     url: str
-    api_key: str
-    model: str
-    source: str  # "env" | "config" | "omlx-auto" | "mixed" — for diagnostics
+    # repr=False so the secret cannot ride along into a log. Nothing logs the
+    # whole endpoint today, but the agents' logs live in world-readable /tmp,
+    # are never rotated, and localai-logscan prints what it finds there — one
+    # stray `logger.exception("endpoint=%s", ep)` would be enough. The field
+    # is still a normal attribute; only its repr is redacted.
+    api_key: str = field(repr=False, default="")
+    model: str = ""
+    source: str = ""  # "env" | "config" | "omlx-auto" | "mixed" — diagnostics
 
     @property
     def chat_url(self) -> str:

@@ -8,7 +8,8 @@ Thanks for your interest. This is a small project, so process is light.
 git clone <repo-url>
 cd localai
 make install            # creates .venv, installs deps with Metal acceleration
-make download-models    # ~4.5 GB: default LLM + Piper voice
+make models             # ~64 MB: the Piper voice your config names
+make doctor             # verify the machine can actually run it
 ```
 
 For day-to-day development (restart commands, log locations, the launchd

@@ -31,7 +31,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "pyright"]
 # Apple Silicon Metal/ANE backend for Whisper. ~3-5x faster than the default
 # faster-whisper CPU path on M-series. Requires ffmpeg in PATH at runtime.
 # Enable with `whisper_backend: "mlx"` in config or `--backend mlx` in the CLI.
@@ -46,9 +46,40 @@ localai-intent = "localai.cli_intent:main"
 localai-dispatch = "localai.cli_dispatch:main"
 localai-ocr = "localai.cli_ocr:main"
 localai-server = "localai.server_main:main"
+localai-doctor = "localai.doctor:main"
+localai-logscan = "localai.logscan:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# `-q` keeps the fast loop readable; `--strict-markers` turns a typo'd marker
+# into an error instead of a silently-never-selected test.
+addopts = "-q --strict-markers"
+markers = [
+    "slow: spawns a real subprocess or sleeps; excluded from scripts/check.sh",
+    "hardware: touches real audio/video hardware; never run unattended",
+    "macos: needs macOS-only frameworks or system files at run time",
+]
+
+[tool.pyright]
+# Incremental adoption: `standard` mode over the whole tree, with the
+# remaining errors held in typing-baseline.json rather than suppressed.
+# scripts/typecheck.py enforces that the per-file counts never GROW, so new
+# code must be clean while existing debt can only shrink. See `make types`.
+include = ["src", "tests", "scripts"]
+exclude = ["**/__pycache__", ".venv", "src/localai/skills_builtin"]
+pythonVersion = "3.13"
+typeCheckingMode = "standard"
+# The agents run the venv interpreter, so resolve third-party types there.
+venvPath = "."
+venv = ".venv"
+# pyobjc frameworks (AppKit, Quartz, Vision, ApplicationServices) generate
+# their bindings dynamically; their stubs are necessarily incomplete. Those
+# import sites carry narrow `# pyright: ignore[reportAttributeAccessIssue]`
+# comments rather than a blanket rule change, so a genuine attribute typo
+# elsewhere is still caught.
 
 [tool.ruff]
 target-version = "py312"

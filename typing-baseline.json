@@ -1,0 +1,12 @@
+{
+  "//": "Per-file pyright error counts this repo currently tolerates. Enforced by scripts/typecheck.py: counts may shrink, never grow; a file absent from this list must have zero errors. Regenerate with scripts/typecheck.py --update after fixing something.",
+  "src/localai/app.py": 1,
+  "src/localai/audio.py": 1,
+  "src/localai/cli_tts.py": 1,
+  "src/localai/llm.py": 7,
+  "src/localai/server.py": 4,
+  "src/localai/stt_mlx.py": 5,
+  "src/localai/wake_listener.py": 2,
+  "tests/test_composer.py": 7,
+  "tests/test_register_grammar.py": 2
+}

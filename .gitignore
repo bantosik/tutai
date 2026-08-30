@@ -25,7 +25,21 @@ resources/
 *.log
 
 # Editor / agent tooling
-.claude/
+#
+# The shared Claude Code config IS part of the repo: .claude/settings.json and
+# every script it invokes under .claude/hooks/ are tracked, so a clone gets
+# working hooks and any change to them shows up in review like normal code.
+# Only per-developer state is ignored: settings.local.json (personal
+# permissions) and worktrees/ (scratch checkouts).
+#
+# Note `.claude/*` rather than `.claude/`: git cannot re-include a path whose
+# parent DIRECTORY is excluded, so the directory itself must stay
+# un-excluded for the negations below to take effect at all.
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+.claude/settings.local.json
+.claude/worktrees/
 .vscode/
 
 # Default LOCALAI_OUTPUT_DIR for shell-class skills (yt-dlp downloads, etc.)

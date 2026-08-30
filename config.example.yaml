@@ -8,20 +8,28 @@ wake:
   max_command_duration: 12.0      # Hard cap on a single command capture
 
 models:
-  # Whisper model: "tiny", "base", "small", "medium", "large-v3"
-  # Use "base" for multilingual (PL/EN/ES), "base.en" for English-only (faster)
-  whisper_model: "base"
+  # Whisper. With whisper_backend "mlx" (Apple Silicon) name a Hugging Face
+  # repo; with "faster" use a shorthand like "base" or "large-v3". Either way
+  # the weights download automatically on first use — `make models` does not
+  # fetch them, and `make doctor` warns if the cache is still cold.
+  whisper_model: "mlx-community/whisper-large-v3-turbo"
+  whisper_backend: "mlx"           # "mlx" (Apple Silicon) | "faster" (CPU)
   whisper_language: null           # null = auto-detect, or "pl", "en", "es"
 
   # LLM backend: "local" (llama-cpp-python embedded, default) or
   # "remote" (HTTP delegation to an OpenAI-compatible server). The remote
   # path unlocks prefix-cache reuse — a big win for /intent which sends the
   # same long system prompt every call.
-  llm_backend: "local"
+  # "remote" is the supported path: oMLX serves the models from its own store
+  # and this repo never downloads an LLM. See README > Models.
+  llm_backend: "remote"
 
-  # --- "local" backend settings ---
-  # Path to GGUF model file (download with: make download-llm)
-  llm_model: "~/.local/share/localai/models/mistral-7b-instruct-v0.3.Q4_K_M.gguf"
+  # --- "local" backend settings (DEPRECATED) ---
+  # The in-process llama-cpp path still works but is no longer exercised.
+  # Nothing downloads a GGUF for you any more; fetch one by hand (README >
+  # Adding a different LLM) and set llm_model before switching llm_backend
+  # back to "local". Leave it empty on the remote path.
+  llm_model: ""
   llm_n_gpu_layers: -1            # -1 = all layers on Metal GPU
   llm_context_length: 4096
 
@@ -39,8 +47,16 @@ models:
   # llm_remote_model: "Qwen2.5-32B-Instruct-Q4_K_M.gguf"
   # llm_remote_api_key: ""        # llama-server: empty unless --api-key set
   #
-  # Alternative: oMLX is auto-discovered from ~/.omlx/settings.json when
-  # llm_remote_url is left empty (legacy fallback path).
+  # Recommended: leave llm_remote_url EMPTY and let oMLX be auto-discovered
+  # from ~/.omlx/settings.json (host, port and api_key). Install oMLX, then
+  # place the weights it should serve — it has no `pull` subcommand, it
+  # serves any subdirectory of its model dir holding config.json + safetensors:
+  #   hf download mlx-community/Qwen2.5-32B-Instruct-4bit \
+  #     --local-dir ~/.omlx/models/Qwen2.5-32B-Instruct-4bit
+  #   omlx start
+  # `localai-doctor` verifies oMLX is up and has both models below.
+  llm_remote_url: ""
+  llm_remote_model: "Qwen2.5-32B-Instruct-4bit"
 
   # Small model used for everything that doesn't need the 32B:
   #  - /intent_fast simple-intent classification + structured-output params
@@ -49,7 +65,7 @@ models:
   #  - per-skill `backend: gemma` for short LLM transformations
   #    (translate / rephrase / summarize) — ~3-5× faster than the 32B
   # Empty value disables the fast path; complex intents escalate to /intent.
-  # llm_intent_fast_model: "gemma-4-e4b-it-4bit"
+  llm_intent_fast_model: "gemma-4-e4b-it-4bit"
 
   # --- Anthropic cloud backend (opt-in, per-skill via `backend: haiku`) ---
   # Skills that mark `backend: haiku` in their frontmatter route through
@@ -62,7 +78,10 @@ models:
   # anthropic_api_key: ""
   # llm_haiku_model: "claude-haiku-4-5"
 
-  # Path to Piper TTS ONNX model (download with: make download-tts)
+  # Piper TTS voice. `make models` derives the download URL from this path,
+  # so changing the voice here is all you need — pick any id from
+  # rhasspy/piper-voices in the form <locale>-<name>-<quality>, e.g.
+  # pl_PL-gosia-medium or de_DE-thorsten-high.
   tts_model: "~/.local/share/localai/models/en_US-amy-medium.onnx"
   tts_config: "~/.local/share/localai/models/en_US-amy-medium.onnx.json"
 

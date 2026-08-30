@@ -64,7 +64,7 @@ def _write_clipboard(text: str) -> None:
 
 def ax_trusted() -> bool:
     try:
-        from ApplicationServices import AXIsProcessTrusted
+        from ApplicationServices import AXIsProcessTrusted  # pyright: ignore[reportAttributeAccessIssue]
         return bool(AXIsProcessTrusted())
     except Exception:
         return False
@@ -80,8 +80,8 @@ def prompt_ax_trust() -> bool:
     toggle, then restart the process)."""
     try:
         from ApplicationServices import (
-            AXIsProcessTrustedWithOptions,
-            kAXTrustedCheckOptionPrompt,
+            AXIsProcessTrustedWithOptions,  # pyright: ignore[reportAttributeAccessIssue]
+            kAXTrustedCheckOptionPrompt,  # pyright: ignore[reportAttributeAccessIssue]
         )
         return bool(AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True}))
     except Exception:
@@ -95,9 +95,9 @@ def read_selection_ax() -> str:
     AXSelectedText — Chromium often doesn't)."""
     try:
         from ApplicationServices import (
-            AXUIElementCopyAttributeValue,
-            AXUIElementCreateSystemWide,
-            kAXFocusedUIElementAttribute,
+            AXUIElementCopyAttributeValue,  # pyright: ignore[reportAttributeAccessIssue]
+            AXUIElementCreateSystemWide,  # pyright: ignore[reportAttributeAccessIssue]
+            kAXFocusedUIElementAttribute,  # pyright: ignore[reportAttributeAccessIssue]
         )
         err, focused = AXUIElementCopyAttributeValue(
             AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute, None,
@@ -120,7 +120,7 @@ def read_selection_synth_copy() -> str:
     on success — note: text only, rich flavors of the old clipboard are
     dropped, which is why this tier is a guarded fallback."""
     try:
-        from AppKit import NSPasteboard
+        from AppKit import NSPasteboard  # pyright: ignore[reportAttributeAccessIssue]
         pb = NSPasteboard.generalPasteboard()
         before_count = pb.changeCount()
         before_text = read_clipboard()

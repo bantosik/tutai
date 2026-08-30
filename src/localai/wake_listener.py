@@ -70,6 +70,14 @@ SILERO_FRAME = 512
 # the listener self-retriggers in a tight loop.
 _WAKE_COOLDOWN_S = 0.6
 
+# Reopening the mic stream after a pause can fail two different ways; see
+# _open_stream for the escalation ladder. Three attempts covers a transient
+# AudioUnit release (attempt 2, after a short sleep) and a stale PortAudio
+# device list (attempt 3, after re-enumerating), while keeping the worst case
+# on the menu thread well under a second.
+_OPEN_STREAM_RETRIES = 3
+_OPEN_STREAM_RETRY_DELAY_S = 0.2
+
 # Run command-capture VAD with a more permissive threshold than the wake
 # detector — soft speech / mid-sentence pauses dip below 0.5, which would
 # otherwise truncate the utterance early.
@@ -279,12 +287,24 @@ class WakeListener:
             self._command_chunks = []
             self._set_state(S_PAUSED)
 
-    def resume(self) -> None:
+    def resume(self) -> bool:
+        """Reopen the mic stream. Returns False if the input device could
+        not be reopened — the listener stays PAUSED so the caller can tell
+        the user instead of leaving a dead 'listening' state behind."""
         with self._lock:
             if self._state != S_PAUSED:
-                return
-            self._open_stream()
+                return True
+            try:
+                self._open_stream()
+            except Exception:
+                logger.exception("resume: could not reopen the input stream")
+                _log("resume failed — input stream could not be reopened")
+                # State is unchanged (still PAUSED), but re-emit so the UI
+                # repaints the paused label/icon after the failed click.
+                self._emit_state()
+                return False
             self._set_state(S_LISTENING)
+            return True
 
     def cancel(self) -> None:
         """Drop the current command capture (if ARMED). In-flight workers
@@ -342,17 +362,83 @@ class WakeListener:
         except Exception:
             logger.exception("on_state_change callback failed")
 
-    def _open_stream(self) -> None:
-        if self._stream is not None:
-            return
-        self._stream = sd.InputStream(
+    def _new_stream(self) -> sd.InputStream:
+        return sd.InputStream(
             samplerate=SAMPLE_RATE,
             channels=1,
             dtype="float32",
             blocksize=OWW_FRAME,
             callback=self._audio_callback,
         )
-        self._stream.start()
+
+    @staticmethod
+    def _reinit_portaudio() -> None:
+        """Force PortAudio to re-enumerate CoreAudio devices.
+
+        PortAudio snapshots the device list at Pa_Initialize() (which
+        sounddevice does once, at import) and never refreshes it. That
+        snapshot goes stale whenever a device object is destroyed and
+        recreated underneath us — most commonly a Bluetooth headset
+        flipping between its HFP (mic) and A2DP (playback-only) profiles,
+        which is triggered by exactly the thing pause() does: closing the
+        input stream. The cached AudioObjectID is then dead, and the next
+        open fails with '!obj' -> Audio Unit -10851 -> PaErrorCode -9986.
+        """
+        try:
+            sd.stop()  # release sounddevice's shared playback stream, if any
+        except Exception:
+            logger.debug("sd.stop() before PortAudio re-init failed", exc_info=True)
+        sd._terminate()
+        sd._initialize()
+
+    def _open_stream(self) -> None:
+        """Open the mic stream, escalating through two distinct failures.
+
+        Both are real and they need different remedies, so the retry ladder
+        tries the cheap one first:
+
+        1. **Transient AUHAL release.** macOS PortAudio does not fully
+           release the input AudioUnit synchronously on close, so a reopen
+           immediately after pause() can fail with paInternalError. A short
+           sleep covers that window.
+        2. **Stale device list.** PortAudio snapshots the CoreAudio device
+           list at Pa_Initialize() (sounddevice does that once, at import)
+           and never refreshes it. A Bluetooth headset flipping HFP↔A2DP —
+           which closing the input stream is exactly what triggers —
+           destroys and recreates the device object, so the cached
+           AudioObjectID is dead: '!obj' -> Audio Unit -10851 -> -9986.
+           No amount of waiting fixes this; only re-enumerating does.
+
+        The reported symptom that motivated this — three separate menu
+        clicks minutes apart, all failing identically — is case 2, since a
+        transient window would have cleared between clicks. Case 1 is still
+        worth covering: it is cheap, and it is the failure the earlier
+        (unmerged) fix attempt on this bug diagnosed.
+        """
+        if self._stream is not None:
+            return
+        last: Exception | None = None
+        for attempt in range(_OPEN_STREAM_RETRIES):
+            try:
+                stream = self._new_stream()
+                stream.start()
+                self._stream = stream
+                return
+            except sd.PortAudioError as exc:
+                last = exc
+                if attempt == _OPEN_STREAM_RETRIES - 1:
+                    break
+                # First failure: assume the transient AudioUnit window.
+                # Second: assume a stale device list and re-enumerate.
+                if attempt == 0:
+                    _log("input stream open failed; waiting for AudioUnit release")
+                    time.sleep(_OPEN_STREAM_RETRY_DELAY_S)
+                else:
+                    _log("input stream still failing; re-initialising PortAudio")
+                    logger.warning("re-initialising PortAudio after open failure", exc_info=True)
+                    self._reinit_portaudio()
+        assert last is not None
+        raise last
 
     def _close_stream(self) -> None:
         if self._stream is None:

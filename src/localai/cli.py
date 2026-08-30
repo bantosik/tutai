@@ -100,6 +100,12 @@ def _main() -> int:
         return 1
 
     # Server fast-path: if LOCALAI_SERVER is set, skip in-process model load.
+    # `stt` stays None on that path — the --copy branch below must not assume
+    # otherwise. (It happens to be safe today only because the server path
+    # requires format == "text", which short-circuits the ternary; making the
+    # None explicit means that coupling can't silently rot into a NameError,
+    # which is exactly how the --copy crash in cli_ocr.py happened.)
+    stt: SpeechToText | None = None
     from localai.client import get_server_url
     server = get_server_url()
     if server and args.format == "text":
@@ -154,7 +160,10 @@ def _main() -> int:
 
     if args.copy:
         # For non-text formats, copy the text-only version
-        plain = output if args.format == "text" else stt.transcribe(args.audio_file)
+        if args.format == "text" or stt is None:
+            plain = output
+        else:
+            plain = stt.transcribe(args.audio_file)
         _copy_to_clipboard(plain)
         print("Copied to clipboard.", file=sys.stderr)
 

@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 
 from localai.config import load_config
@@ -119,7 +120,6 @@ def _main() -> int:
             return 1
         print(response)
         if args.copy:
-            import subprocess
             proc = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)
             proc.communicate(response.encode("utf-8"))
             print("Copied to clipboard.", file=sys.stderr)

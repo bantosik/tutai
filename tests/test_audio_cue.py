@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import time
 
+import pytest
+
 
 
 def test_helper_importable_from_pipeline() -> None:
@@ -41,6 +43,7 @@ def test_empty_path_is_silent() -> None:
     assert _play_sound_async("") is None
 
 
+@pytest.mark.slow
 def test_missing_file_does_not_crash_caller() -> None:
     """afplay returns non-zero on a missing file. The daemon-thread
     wrapper must absorb that into a log warning, not propagate."""

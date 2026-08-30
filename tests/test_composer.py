@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 
 from localai.composer import OP_ORDER, OPS, Composer, PressResult, spec_dict
+from tests.helpers import make_ctx, sink_writes
 from localai.registers import (
-    ExecContext,
     RegisterError,
     RegisterFile,
     execute,
@@ -274,14 +274,7 @@ def test_deterministic_commands_execute(tmp_path: Path, c: Composer) -> None:
     regs = RegisterFile(path=tmp_path / "registers.json")
     regs.set_ring(1, "alpha")
     regs.set_ring(2, "beta")
-    copied: list[str] = []
-    ctx = ExecContext(
-        clipboard_read=lambda: "from-clip",
-        clipboard_write=copied.append,
-        paste=copied.append,
-        llm=lambda p: "LLM",
-        skill_body=lambda n: None,
-    )
+    ctx, sink = make_ctx(clipboard="from-clip", llm_reply="LLM")
     empty = lambda idx: not regs.snapshot()[idx].strip()  # noqa: E731
 
     r = presses(c, "CAT", "r1", "r2", "GO", empty=empty)
@@ -290,7 +283,7 @@ def test_deterministic_commands_execute(tmp_path: Path, c: Composer) -> None:
 
     r = c.press("r1", empty)                   # idle default → OUT r1
     execute(parse_console_command(r.command), regs, ctx)
-    assert copied == ["alpha"]
+    assert sink_writes(sink) == ["alpha"]
 
     r = presses(c, "%clip", "r3", empty=empty)  # idle default → MOV r3, %clip
     execute(parse_console_command(r.command), regs, ctx)
