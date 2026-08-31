@@ -83,7 +83,7 @@ from localai.registers import (
     execute as execute_register_op,
     parse_register_command,
 )
-from localai.skills import Skill, SkillRegistry
+from localai.skills import Skill, SkillRegistry, vault_skill_dirs
 from localai.stt import SpeechToText
 from localai.timing import Phases, measure
 from localai.wake_listener import TriggerMatch
@@ -403,7 +403,9 @@ class Pipeline:
         # Skill registry — owns the trigger table and the file watcher.
         # Caller can inject a pre-built one for tests; the default loads
         # from the package's skills_builtin/ + ~/.config/localai/skills/.
-        self._skills = skills if skills is not None else SkillRegistry()
+        self._skills = skills if skills is not None else SkillRegistry(
+            vault_dirs=vault_skill_dirs()
+        )
         # Prompt-register machine (docs/registers.md). The menu app reads
         # `.registers` to render the HUD submenu and subscribes to its
         # on_change callback. watch=True: the server's /registers web

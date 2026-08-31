@@ -52,6 +52,14 @@ Discovery scans:
 - Built-ins: `localai/skills_builtin/*/SKILL.md` + legacy flat `*.md`.
 - User: `~/.localai/skills/*/SKILL.md` (spec) and `~/.config/localai/skills/`
   (legacy); both scanned, user skills override built-ins by name.
+- Vault: `<vault>/.localai/skills/*/SKILL.md` for each configured vault.
+  These are *operations a vault knows how to perform on its own contents* —
+  the harness invokes them rather than reimplementing them, which is what
+  keeps a vault self-contained and clonable. They are kept in a separate
+  table keyed by (vault, name): two vaults may both define `class-note`,
+  they are different operations, and neither should shadow the other or
+  the global set. They never enter the voice trigger table — a workflow is
+  chosen for a destination, not spoken.
 
 The registry watches all source directories with 2-second polling — edit
 a skill file, save, next utterance picks it up. Zero restarts.
@@ -176,6 +184,12 @@ class Skill:
     install: list[dict[str, Any]] = field(default_factory=list)
     sandbox: dict[str, Any] = field(default_factory=dict)
 
+    # Name of the vault this skill came from, for skills discovered under
+    # `<vault>/.localai/skills/`. None for global skills. A vault skill is
+    # an operation that vault knows how to perform on its own contents —
+    # the harness invokes it, it does not reimplement it.
+    vault: str | None = None
+
     # Set by SkillRegistry after dep resolution (Phase 2). When non-empty
     # the skill is marked inactive — appears in /skills with a reason,
     # never selected by the gemma classifier, never trigger-matches.
@@ -184,6 +198,13 @@ class Skill:
     @property
     def kind(self) -> str:
         return self.dispatch.get("kind", "unknown")
+
+    @property
+    def is_workflow(self) -> bool:
+        """Runs against items already in the system rather than against an
+        utterance. Workflows are never voice-triggerable: they are chosen
+        for a destination, not spoken."""
+        return bool(self.dispatch.get("workflow"))
 
     @property
     def bundle_dir(self) -> Path:
@@ -339,19 +360,25 @@ def parse_skill_file(path: Path) -> Skill:
             return fm[key]
         return default
 
-    triggers = _field("triggers", [])
-    if not isinstance(triggers, list) or not triggers:
-        raise ValueError(
-            f"{path}: 'triggers' must be a non-empty list (under metadata.localai)"
-        )
-    if not all(isinstance(t, str) and t.strip() for t in triggers):
-        raise ValueError(f"{path}: all triggers must be non-empty strings")
-
     dispatch = _field("dispatch", {})
     if not isinstance(dispatch, dict):
         raise ValueError(f"{path}: 'dispatch' must be a mapping (got {type(dispatch).__name__})")
     if not isinstance(dispatch.get("kind"), str):
         raise ValueError(f"{path}: 'dispatch.kind' is required and must be a string")
+
+    triggers = _field("triggers", [])
+    if not isinstance(triggers, list):
+        raise ValueError(f"{path}: 'triggers' must be a list (under metadata.localai)")
+    # A workflow runs against items already in the system and is chosen for
+    # a destination, not spoken — so it has no triggers, and requiring one
+    # would mean inventing a phrase nobody should ever say.
+    if not triggers and not dispatch.get("workflow"):
+        raise ValueError(
+            f"{path}: 'triggers' must be a non-empty list "
+            "(under metadata.localai) unless dispatch.workflow is true"
+        )
+    if not all(isinstance(t, str) and t.strip() for t in triggers):
+        raise ValueError(f"{path}: all triggers must be non-empty strings")
 
     permissions = _field("permissions", [])
     if not isinstance(permissions, list):
@@ -439,6 +466,24 @@ def legacy_user_skills_dir() -> Path:
     return Path("~/.config/localai/skills").expanduser()
 
 
+def vault_skill_dirs() -> dict[str, Path]:
+    """`{vault name: <vault>/.localai/skills}` for every configured vault.
+
+    Included whether or not the directory exists yet, so creating one is
+    picked up by the watcher rather than needing a restart — the scan
+    already skips paths that are not there.
+
+    Config is imported lazily: this module is loaded by the wake path on
+    every start and has no other reason to read config.
+    """
+    from localai.config import load_config
+
+    return {
+        v.name: v.resolved_path / ".localai" / "skills"
+        for v in load_config().vaults
+    }
+
+
 class SkillRegistry:
     """Thread-safe registry of loaded skills with hot reload via mtime
     polling. Construction does an initial load; the watcher thread (daemon)
@@ -460,6 +505,7 @@ class SkillRegistry:
         watch: bool = True,
         poll_s: float = 2.0,
         legacy_user_dir: Path | None = None,
+        vault_dirs: dict[str, Path] | None = None,
     ) -> None:
         self._builtin_dir = builtin_dir if builtin_dir is not None else builtin_skills_dir()
         self._user_dir = user_dir if user_dir is not None else user_skills_dir()
@@ -467,9 +513,16 @@ class SkillRegistry:
         # equal-to-user_dir means "no second location to scan".
         legacy = legacy_user_dir if legacy_user_dir is not None else legacy_user_skills_dir()
         self._legacy_user_dir = legacy if legacy != self._user_dir else None
+        # {vault name: <vault>/.localai/skills}. Scanned like any other
+        # skill directory, but kept in a separate table: two vaults may
+        # both define `class-note` and neither should win, and a vault
+        # operation must never end up in the voice trigger table.
+        self._vault_dirs = dict(vault_dirs or {})
         self._poll_s = poll_s
         self._lock = threading.RLock()
         self._skills: dict[str, Skill] = {}
+        # {(vault, name): Skill} — vault-scoped, never merged into _skills.
+        self._vault_skills: dict[tuple[str, str], Skill] = {}
         # Sorted list for greedy matching: (compiled_pattern, skill). Only
         # active skills (inactive_reason is None) appear here.
         self._compiled: list[tuple[re.Pattern[str], Skill]] = []
@@ -489,9 +542,29 @@ class SkillRegistry:
         with self._lock:
             return list(self._skills.keys())
 
-    def get(self, name: str) -> Skill | None:
+    def get(self, name: str, vault: str | None = None) -> Skill | None:
+        """A global skill, or a vault's own when `vault` is given. Vault
+        skills never fall back to global: `class-note` in the tango vault
+        and `class-note` somewhere else are different operations, and
+        silently running the wrong one is worse than not finding it."""
         with self._lock:
+            if vault is not None:
+                return self._vault_skills.get((vault, name))
             return self._skills.get(name)
+
+    def vault_names(self, vault: str) -> list[str]:
+        with self._lock:
+            return sorted(n for v, n in self._vault_skills if v == vault)
+
+    def workflows(self, vault: str | None = None) -> list[Skill]:
+        """Workflow skills, optionally restricted to one vault. Global
+        workflows apply anywhere; a vault's apply only to it."""
+        with self._lock:
+            out = [s for s in self._skills.values() if s.is_workflow and s.is_active]
+            if vault is not None:
+                out += [s for (v, _), s in self._vault_skills.items()
+                        if v == vault and s.is_workflow and s.is_active]
+            return sorted(out, key=lambda s: s.name)
 
     def match(self, prefix_text: str) -> SkillMatch | None:
         """First skill whose trigger pattern matches the start of the text.
@@ -516,6 +589,7 @@ class SkillRegistry:
         dirs = [self._builtin_dir, self._user_dir]
         if self._legacy_user_dir is not None:
             dirs.append(self._legacy_user_dir)
+        dirs.extend(self._vault_dirs.values())
         for d in dirs:
             if not d.exists():
                 continue
@@ -541,6 +615,16 @@ class SkillRegistry:
                     continue
         return out
 
+    def _vault_for(self, p: Path) -> str | None:
+        """Which vault a skill file belongs to, or None for a global one."""
+        for name, d in self._vault_dirs.items():
+            try:
+                if p.is_relative_to(d):
+                    return name
+            except ValueError:
+                continue
+        return None
+
     def _dir_rank(self, p: Path) -> int:
         """Lower rank = loaded first = lower override priority. Spec user
         dir overrides legacy user dir; both override built-ins."""
@@ -564,12 +648,25 @@ class SkillRegistry:
             key=lambda p: (self._dir_rank(p), p.name),
         )
         new_skills: dict[str, Skill] = {}
+        new_vault_skills: dict[tuple[str, str], Skill] = {}
         errors: list[str] = []
         for p in ordered_paths:
             try:
                 skill = parse_skill_file(p)
             except Exception as exc:
                 errors.append(f"{p.parent.name}/{p.name}: {exc}")
+                continue
+            vault = self._vault_for(p)
+            if vault is not None:
+                # Vault skills live in their own table. Two vaults may both
+                # define `class-note`; they are different operations and
+                # neither should shadow the other, or the global one.
+                skill.vault = vault
+                new_vault_skills[(vault, skill.name)] = skill
+                missing = skill.missing_permissions()
+                if missing:
+                    _log(f"warning: skill {vault}/{skill.name!r} missing permissions: {sorted(missing)}")
+                _resolve_requires(skill)
                 continue
             if skill.name in new_skills and skill.source_path != new_skills[skill.name].source_path:
                 _log(f"override {skill.name}: {new_skills[skill.name].source_path} → {p}")
@@ -597,6 +694,7 @@ class SkillRegistry:
 
         with self._lock:
             self._skills = new_skills
+            self._vault_skills = new_vault_skills
             self._compiled = new_compiled
             self._file_states = new_state
 
@@ -607,6 +705,14 @@ class SkillRegistry:
             f"({sum(len(s.triggers) for s in new_skills.values() if s.is_active)} triggers): "
             + ", ".join(sorted(active))
         )
+        if new_vault_skills:
+            by_vault: dict[str, list[str]] = {}
+            for (vault, name), sk in new_vault_skills.items():
+                by_vault.setdefault(vault, []).append(
+                    name + ("" if sk.is_active else " (inactive)")
+                )
+            for vault, names in sorted(by_vault.items()):
+                _log(f"vault {vault}: {', '.join(sorted(names))}")
         for name, reason in inactive:
             _log(f"inactive: {name} ({reason})")
         for err in errors:

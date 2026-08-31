@@ -66,6 +66,8 @@ NO_RESTART = {
     "doctor.py",
     "logscan.py",
     "ingest.py",
+    "workflows.py",
+    "vault.py",
 }
 
 LABELS = {MENUBAR: "com.localai.menubar", SERVER: "com.localai.server"}

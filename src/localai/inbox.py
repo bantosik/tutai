@@ -49,6 +49,11 @@ logger = logging.getLogger(__name__)
 # absent = never exported).
 _MUTABLE_FIELDS = (
     "status", "lane", "read", "starred", "note", "response", "exported",
+    # Set by triage: which vault this belongs to ("none" is a real answer,
+    # not a failure) and whether it carries an idea at all. Mutable because
+    # a better prompt should be able to revise a routing decision — the
+    # item is the same item, the classifier is not.
+    "vault", "gate",
 )
 
 # Where an item sits in the machine. The vocabulary is deliberately

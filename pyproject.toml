@@ -47,6 +47,7 @@ localai-dispatch = "localai.cli_dispatch:main"
 localai-ocr = "localai.cli_ocr:main"
 localai-server = "localai.server_main:main"
 localai-ingest = "localai.ingest:main"
+localai-workflow = "localai.workflows:main"
 localai-doctor = "localai.doctor:main"
 localai-logscan = "localai.logscan:main"
 

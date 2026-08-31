@@ -81,3 +81,91 @@ def test_no_speak_no_tts_permission() -> None:
         {"kind": "llm", "output": "clipboard+notification"}
     )
     assert "tts.synthesize" not in perms
+
+
+# ── vault-scoped skills ──────────────────────────────────────────────────
+
+def _write_skill(root, name: str, *, workflow: bool = False, triggers=("go",)) -> None:
+    d = root / name
+    d.mkdir(parents=True)
+    trig = "".join(f"\n          - {t}" for t in triggers)
+    (d / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: d\nmetadata:\n  localai:\n"
+        f"    triggers:{trig if triggers else ' []'}\n"
+        f"    dispatch:\n      kind: llm\n"
+        + ("      workflow: true\n" if workflow else "")
+        + "    permissions: [llm.complete]\n---\nbody\n",
+        encoding="utf-8",
+    )
+
+
+def test_a_vault_skill_is_scoped_to_its_vault(tmp_path) -> None:
+    from localai.skills import SkillRegistry
+    builtin, vault = tmp_path / "b", tmp_path / "v"
+    builtin.mkdir()
+    _write_skill(vault, "class-note", workflow=True, triggers=())
+    r = SkillRegistry(builtin_dir=builtin, user_dir=tmp_path / "u", watch=False,
+                      legacy_user_dir=tmp_path / "l", vault_dirs={"tango": vault})
+    assert r.get("class-note", vault="tango") is not None
+    # Never falls back to global: `class-note` in two vaults are different
+    # operations, and running the wrong one silently is worse than missing.
+    assert r.get("class-note") is None
+    assert r.vault_names("tango") == ["class-note"]
+
+
+def test_two_vaults_may_define_the_same_name(tmp_path) -> None:
+    from localai.skills import SkillRegistry
+    builtin = tmp_path / "b"
+    builtin.mkdir()
+    a, b = tmp_path / "a", tmp_path / "bb"
+    _write_skill(a, "class-note", workflow=True, triggers=())
+    _write_skill(b, "class-note", workflow=True, triggers=())
+    r = SkillRegistry(builtin_dir=builtin, user_dir=tmp_path / "u", watch=False,
+                      legacy_user_dir=tmp_path / "l",
+                      vault_dirs={"one": a, "two": b})
+    one = r.get("class-note", vault="one")
+    two = r.get("class-note", vault="two")
+    assert one is not None and two is not None
+    assert one.source_path != two.source_path
+
+
+def test_a_vault_skill_never_enters_the_trigger_table(tmp_path) -> None:
+    # A workflow is chosen for a destination, not spoken.
+    from localai.skills import SkillRegistry
+    builtin = tmp_path / "b"
+    builtin.mkdir()
+    vault = tmp_path / "v"
+    _write_skill(vault, "class-note", workflow=True, triggers=("zrób notatkę",))
+    r = SkillRegistry(builtin_dir=builtin, user_dir=tmp_path / "u", watch=False,
+                      legacy_user_dir=tmp_path / "l", vault_dirs={"tango": vault})
+    assert r.match("zrób notatkę z zajęć") is None
+
+
+def test_a_workflow_may_declare_no_triggers(tmp_path) -> None:
+    from localai.skills import parse_skill_file
+    vault = tmp_path / "v"
+    _write_skill(vault, "class-note", workflow=True, triggers=())
+    skill = parse_skill_file(vault / "class-note" / "SKILL.md")
+    assert skill.is_workflow and skill.triggers == []
+
+
+def test_a_non_workflow_still_requires_triggers(tmp_path) -> None:
+    import pytest
+    from localai.skills import parse_skill_file
+    vault = tmp_path / "v"
+    _write_skill(vault, "plain", workflow=False, triggers=())
+    with pytest.raises(ValueError, match="triggers"):
+        parse_skill_file(vault / "plain" / "SKILL.md")
+
+
+def test_workflows_lists_only_the_named_vaults_own(tmp_path) -> None:
+    from localai.skills import SkillRegistry
+    builtin = tmp_path / "b"
+    builtin.mkdir()
+    a, b = tmp_path / "a", tmp_path / "bb"
+    _write_skill(a, "class-note", workflow=True, triggers=())
+    _write_skill(b, "acquire-source", workflow=True, triggers=())
+    r = SkillRegistry(builtin_dir=builtin, user_dir=tmp_path / "u", watch=False,
+                      legacy_user_dir=tmp_path / "l", vault_dirs={"one": a, "two": b})
+    assert [s.name for s in r.workflows("one")] == ["class-note"]
+    assert [s.name for s in r.workflows("two")] == ["acquire-source"]

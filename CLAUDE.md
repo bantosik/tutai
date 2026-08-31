@@ -282,6 +282,68 @@ Descriptions are load-bearing, not documentation:
 undescribed options answering `"AI and technology"` for tango practice
 notes. Bare labels are not a classification prompt.
 
+## Workflows — `localai-workflow`
+
+```bash
+localai-workflow triage              # route library memos to a vault
+localai-workflow class-note          # run the tango vault's class-note
+localai-workflow class-note --dry-run --limit 5
+```
+
+**A workflow is a skill that lives in the vault it acts on** —
+`<vault>/.localai/skills/<name>/SKILL.md` with `dispatch.workflow: true`.
+LocalAI supplies the queue, the grouping, the LLM call and the git
+discipline; the vault supplies what to write and where. That split is what
+keeps a vault self-contained: clone it and its operations come with it.
+LocalAI never reimplements `bin/acquire.py`; it invokes it.
+
+Vault skills live in their own table keyed by `(vault, name)`. Two vaults
+may both define `class-note` — they are different operations and neither
+shadows the other or the global set — and `registry.get(name)` never falls
+back from a vault to global, because silently running the wrong one is
+worse than not finding it. They never enter the voice trigger table: a
+workflow is chosen for a destination, not spoken, which is also why it may
+declare no `triggers`.
+
+**Triage** runs the two-stage classifier from
+[`docs/routing-eval.md`](docs/routing-eval.md) and records `gate` and
+`vault` on the item. `none` is stored as a real answer — an absent field
+would make "no vault covers this" indistinguishable from "not looked at
+yet". A memo the gate drops is still kept and still routed: `noise` means
+*do not propose this*, never *delete this*. Nothing in the system deletes
+an inbox item except a human clicking Delete.
+
+**Grouping is the part the corpus forced.** Recording after a tango class
+produces a burst — five memos inside ten minutes on 2023-10-13, each a
+separate point from one lesson. The unit is the class, not the recording,
+so `group_by_session` runs memos together when they are within 90 minutes
+of each other, and two sessions on one day stay separate rather than
+merging.
+
+The timestamp that grouping turns on is **the filename**, not the mtime.
+`meta.source_mtime` is when iCloud materialised the file, so 19 recordings
+spanning two years all carry the day they happened to sync — `vmtranscribe`
+documents this and sorts by filename for the same reason. Getting this
+wrong produced one "class" of 19 memos before it was caught.
+
+### Writing into a vault
+
+[`vault.py`](src/localai/vault.py). The rule is narrower than "refuse on a
+dirty tree", which is both too strict and beside the point — an Obsidian
+vault has a person editing in it. What actually goes wrong is sweeping
+someone's uncommitted work into a commit attributed to a run, so that
+reverting the run reverts them too. So:
+
+- **Commit only the paths the run wrote** (`git commit --only -- <path>`).
+  Staged work elsewhere is untouched and unmentioned.
+- **Refuse only when the target itself is dirty.**
+- Refuse rather than clobber an existing note; identical content is a
+  no-op, not a failure.
+- Temp-then-rename, so Obsidian never sees a partial note.
+- A vault without git still gets the write and is *reported* as having no
+  undo — which is what makes such a write a pivot needing a gate rather
+  than a veto window. Deciding is the caller's job.
+
 ## Ingest — `localai-ingest`
 
 Takes finished voice-memo transcripts from `~/VoiceMemoTranscripts` into

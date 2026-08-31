@@ -1,0 +1,110 @@
+"""Workflow grouping and the recording-time question it turns on.
+
+The unit of work here is a class, not a recording: an evening produces a
+burst of memos, each a separate point from one lesson, and one note (or
+one proposal) per memo is the wrong shape. Grouping is therefore only as
+good as the timestamp it groups on, which is what most of this pins.
+"""
+
+from __future__ import annotations
+
+from localai.workflows import _strip_fence, _when, group_by_session, render_memos
+
+
+def memo(source: str, text: str = "x", mtime: str | None = None) -> dict:
+    meta: dict = {"source": source}
+    if mtime:
+        meta["source_mtime"] = mtime
+    return {"id": source, "response": text, "meta": meta,
+            "ts": "2026-08-31T14:00:00+00:00"}
+
+
+# ── when a memo actually happened ────────────────────────────────────────
+
+def test_recording_time_comes_from_the_filename() -> None:
+    assert _when(memo("20231013 182148-7FA0BE93.m4a")) == "2023-10-13T18:21:48"
+
+
+def test_the_filename_beats_the_mtime() -> None:
+    # The trap this exists for: the drop-folder mtime is when iCloud
+    # materialised the file, so recordings spanning two years all carry
+    # the day they happened to sync. vmtranscribe sorts by filename for
+    # exactly this reason.
+    item = memo("20231013 182148-7FA0BE93.m4a", mtime="2025-03-13T12:00:00+01:00")
+    assert _when(item).startswith("2023-10-13")
+
+
+def test_a_name_without_a_timestamp_falls_back_to_mtime() -> None:
+    item = memo("recording.m4a", mtime="2025-03-13T12:00:00+01:00")
+    assert _when(item) == "2025-03-13T12:00:00+01:00"
+
+
+def test_no_meta_at_all_falls_back_to_the_item_timestamp() -> None:
+    assert _when({"id": "x", "ts": "2026-08-31T14:00:00+00:00"}) == "2026-08-31T14:00:00+00:00"
+
+
+def test_a_name_without_a_suffix_still_parses() -> None:
+    # Newer recordings have no hex tail: "20260831 130651.m4a".
+    assert _when(memo("20260831 130651.m4a")) == "2026-08-31T13:06:51"
+
+
+# ── grouping ─────────────────────────────────────────────────────────────
+
+def test_a_burst_from_one_class_is_one_group() -> None:
+    # Five recordings inside ten minutes, 2023-10-13. One lesson.
+    burst = [memo(f"20231013 1821{n:02d}-AAAA.m4a") for n in (48, 50, 52, 54, 56)]
+    assert len(group_by_session(burst)) == 1
+
+
+def test_different_days_are_different_groups() -> None:
+    items = [memo("20231013 182148-A.m4a"), memo("20231017 172659-B.m4a")]
+    assert len(group_by_session(items)) == 2
+
+
+def test_two_sessions_on_one_day_stay_separate() -> None:
+    # An afternoon practica and an evening class are not one lesson, and
+    # merging them would lose a distinction that is not recoverable.
+    items = [memo("20240124 170417-A.m4a"), memo("20240124 205803-B.m4a")]
+    assert len(group_by_session(items)) == 2
+
+
+def test_a_group_reads_in_the_order_things_were_said() -> None:
+    items = [memo("20231013 183049-E.m4a"), memo("20231013 182148-A.m4a")]
+    group = group_by_session(items)[0]
+    assert [i["id"][:15] for i in group] == ["20231013 182148", "20231013 183049"]
+
+
+def test_the_gap_is_configurable() -> None:
+    items = [memo("20240124 170417-A.m4a"), memo("20240124 205803-B.m4a")]
+    assert len(group_by_session(items, gap_minutes=600)) == 1
+
+
+def test_an_undateable_item_is_dropped_not_crashed_on() -> None:
+    items = [memo("20231013 182148-A.m4a"), {"id": "bad", "meta": {}, "ts": "nonsense"}]
+    groups = group_by_session(items)
+    assert [i["id"] for g in groups for i in g] == ["20231013 182148-A.m4a"]
+
+
+def test_no_items_is_no_groups() -> None:
+    assert group_by_session([]) == []
+
+
+# ── rendering ────────────────────────────────────────────────────────────
+
+def test_memos_are_rendered_with_their_source_names() -> None:
+    out = render_memos([memo("20231013 182148-A.m4a", "first"),
+                        memo("20231013 182341-B.m4a", "second")])
+    assert "### 20231013 182148-A.m4a" in out
+    assert "first" in out and "second" in out
+
+
+# ── model output ─────────────────────────────────────────────────────────
+
+def test_a_wrapping_markdown_fence_is_unwrapped() -> None:
+    assert _strip_fence("```markdown\n# Zajęcia\n```") == "# Zajęcia"
+    assert _strip_fence("```\n# Zajęcia\n```") == "# Zajęcia"
+
+
+def test_a_fence_inside_the_note_is_left_alone() -> None:
+    note = "# Zajęcia\n\n```\nkod\n```\n\nwięcej"
+    assert _strip_fence(note) == note

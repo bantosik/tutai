@@ -1,0 +1,343 @@
+"""`localai-workflow` — route inbox items, and run a vault's own workflows.
+
+Two commands, because they are two different jobs:
+
+    localai-workflow triage          route library memos to a vault
+    localai-workflow class-note      run the tango vault's class-note
+
+**Triage** runs the two-stage classifier measured in docs/routing-eval.md
+and records its answer on the item. `none` is a real answer and is stored
+as one: a memo with no home is the registry reporting a gap, and storing
+it as an absent field would make that indistinguishable from "not yet
+looked at". Items already carrying a `vault` are skipped, so a pass is
+cheap and repeatable.
+
+**A workflow** is a skill living in the vault it acts on
+(`<vault>/.localai/skills/<name>/SKILL.md`, `dispatch.workflow: true`).
+LocalAI supplies the queue, the grouping, the LLM call, and the git
+discipline; the vault supplies what to write and where. That split is what
+keeps a vault self-contained: clone it and its operations come with it.
+
+Grouping is the part the corpus forced. Recording after a tango class
+produces a burst — five memos inside ten minutes on 2023-10-13, each a
+separate point from one lesson. One note per memo is the wrong unit, and
+one *proposal* per memo would be five approvals for one evening.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import re
+import sys
+from typing import Any
+
+import httpx
+
+from localai.config import AppConfig, VaultConfig, load_config
+from localai.inbox import InboxStore
+from localai.llm_remote import resolve_llm_backend
+from localai.skills import Skill, SkillRegistry, vault_skill_dirs
+from localai.vault import VaultWriteError, write_note
+
+# Two memos from the same class are minutes apart; two classes are days.
+# Ninety minutes is comfortably inside that gap in both directions.
+GROUP_GAP_MINUTES = 90
+
+# Enough of a memo for the classifier to decide. Matches bench_route.py so
+# what shipped is what was measured.
+CLASSIFY_CHARS = 1500
+
+KEEP_LABELS = ["keep", "noise"]
+
+STAGE_A_SYSTEM = """You classify voice memo transcripts.
+
+Answer "keep" if the transcript contains an idea, an observation, a plan,
+a set of notes, or anything the speaker would want to find again.
+
+Answer "noise" if it is none of those: speech recognition artefacts on
+silence, repeated meaningless syllables, a truncated fragment with no
+content, a test recording, or a recording of an event or conversation
+rather than a thought.
+
+Answer with one word."""
+
+STAGE_B_SYSTEM = """You route a voice memo to the notes vault where it belongs.
+
+Vaults:
+{vaults}
+
+Answer with the vault name if the memo's subject clearly belongs to that
+vault's stated interests. Answer "none" if no vault covers it. "none" is
+the correct answer far more often than not — do not stretch a memo to fit
+a vault it only loosely resembles."""
+
+
+def log(level: str, event: str, **extra: Any) -> None:
+    """One JSON object per line on stderr, stdout kept empty — the shape
+    vmpipeline.sh's stage tagger expects, so this can become a stage."""
+    line = {"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "level": level, "event": event, **extra}
+    sys.stderr.write(json.dumps(line, ensure_ascii=False) + "\n")
+    sys.stderr.flush()
+
+
+# ── classification ───────────────────────────────────────────────────────
+
+def describable_vaults(config: AppConfig) -> dict[str, str]:
+    """Vaults that can actually be routed into. An undescribed vault is
+    skipped rather than offered as a bare label: a model given
+    undescribed options stops classifying and picks one, silently
+    (docs/routing-eval.md)."""
+    out = {}
+    for vault in config.vaults:
+        desc = vault.describe() if vault.exists() else ""
+        if desc:
+            out[vault.name] = desc
+    return out
+
+
+def _choice(client: httpx.Client, ep: Any, model: str, system: str,
+            user: str, options: list[str]) -> str:
+    headers = {"Content-Type": "application/json"}
+    if ep.api_key:
+        headers["Authorization"] = f"Bearer {ep.api_key}"
+    r = client.post(
+        f"{ep.url.rstrip('/')}/v1/chat/completions",
+        headers=headers,
+        json={"model": model,
+              "messages": [{"role": "system", "content": system},
+                           {"role": "user", "content": user}],
+              "max_tokens": 16, "temperature": 0.0,
+              "structured_outputs": {"choice": options}},
+    )
+    r.raise_for_status()
+    raw = r.json()["choices"][0]["message"]["content"]
+    for token in ("<end_of_turn>", "<|im_end|>", "<eos>", "</s>"):
+        raw = raw.replace(token, "")
+    return raw.strip()
+
+
+def triage(config: AppConfig, store: InboxStore, limit: int) -> int:
+    """Route un-triaged library memos. Returns the number classified."""
+    vaults = describable_vaults(config)
+    if not vaults:
+        log("error", "no_vaults", detail="no configured vault has a description")
+        return 0
+    system_b = STAGE_B_SYSTEM.format(
+        vaults="\n".join(f"- {n}: {d}" for n, d in vaults.items()))
+    options_b = [*vaults, "none"]
+
+    pending = [i for i in store.items()
+               if i.get("source") == "memo" and not i.get("vault")]
+    if len(pending) > limit:
+        log("info", "backlog_capped", deferred=len(pending) - limit)
+        pending = pending[:limit]
+    if not pending:
+        return 0
+
+    model = config.models.llm_intent_fast_model
+    ep = resolve_llm_backend(config.models)
+    done = 0
+    with httpx.Client(timeout=120.0) as client:
+        for item in pending:
+            text = (item.get("response") or "")[:CLASSIFY_CHARS]
+            gate = _choice(client, ep, model, STAGE_A_SYSTEM, text, KEEP_LABELS)
+            # A memo the gate drops is still routed to "none" and kept. It
+            # stays in the library, searchable, for ever; `noise` means
+            # "do not propose this", never "delete this".
+            vault = "none"
+            if gate == "keep":
+                vault = _choice(client, ep, model, system_b, text, options_b)
+            store.update(item["id"], gate=gate, vault=vault)
+            done += 1
+    return done
+
+
+# ── grouping ─────────────────────────────────────────────────────────────
+
+# Voice Memos names a recording `YYYYMMDD HHMMSS-XXXXXXXX.m4a`, and that
+# name is the only reliable record of when it was made.
+_NAME_TS = re.compile(r"(\d{4})(\d{2})(\d{2})[ _-](\d{2})(\d{2})(\d{2})")
+
+
+def _when(item: dict[str, Any]) -> str:
+    """When the memo was *recorded*.
+
+    Not `ts` — a backfill stamps every item with the same minute. And not
+    `source_mtime` either, which is the trap: the drop-folder mtime is
+    when iCloud materialised the file, so nineteen recordings spanning two
+    years all carry the day they happened to sync. vmtranscribe documents
+    this and sorts by filename for exactly this reason.
+
+    The filename is the source of truth; mtime is the fallback for
+    anything not named that way.
+    """
+    meta = item.get("meta") or {}
+    m = _NAME_TS.search(str(meta.get("source") or ""))
+    if m:
+        y, mo, d, h, mi, sec = m.groups()
+        return f"{y}-{mo}-{d}T{h}:{mi}:{sec}"
+    return str(meta.get("source_mtime") or item.get("ts") or "")
+
+
+def group_by_session(items: list[dict[str, Any]],
+                     gap_minutes: int = GROUP_GAP_MINUTES) -> list[list[dict[str, Any]]]:
+    """Split items into sessions: runs of memos recorded close together.
+
+    The unit is the class, not the recording. Sorted oldest-first inside a
+    group so the note reads in the order things were said.
+    """
+    dated = []
+    for item in items:
+        try:
+            when = datetime.datetime.fromisoformat(_when(item))
+        except ValueError:
+            continue  # undateable: cannot be placed in a session
+        dated.append((when, item))
+    dated.sort(key=lambda pair: pair[0])
+
+    groups: list[list[dict[str, Any]]] = []
+    gap = datetime.timedelta(minutes=gap_minutes)
+    for when, item in dated:
+        if groups and when - _last_when(groups[-1]) <= gap:
+            groups[-1].append(item)
+        else:
+            groups.append([item])
+    return groups
+
+
+def _last_when(group: list[dict[str, Any]]) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(_when(group[-1]))
+
+
+def render_memos(group: list[dict[str, Any]]) -> str:
+    parts = []
+    for item in group:
+        name = (item.get("meta") or {}).get("source") or item["id"]
+        parts.append(f"### {name}\n\n{(item.get('response') or '').strip()}")
+    return "\n\n".join(parts)
+
+
+# ── running one workflow ─────────────────────────────────────────────────
+
+def _llm(config: AppConfig, skill: Skill, prompt: str) -> str:
+    ep = resolve_llm_backend(config.models)
+    model = config.models.llm_remote_model
+    if skill.backend == "gemma":
+        model = config.models.llm_intent_fast_model
+    elif skill.backend and skill.backend != "default":
+        model = skill.backend
+    headers = {"Content-Type": "application/json"}
+    if ep.api_key:
+        headers["Authorization"] = f"Bearer {ep.api_key}"
+    with httpx.Client(timeout=600.0) as client:
+        r = client.post(f"{ep.url.rstrip('/')}/v1/chat/completions", headers=headers,
+                        json={"model": model,
+                              "messages": [{"role": "user", "content": prompt}],
+                              "max_tokens": 4000, "temperature": 0.2})
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"].strip()
+
+
+def _strip_fence(text: str) -> str:
+    """Models like to wrap markdown in a markdown fence. Unwrap one whole
+    fence; leave anything else alone."""
+    m = re.match(r"^\s*```(?:markdown|md)?\s*\n(.*)\n```\s*$", text, re.DOTALL)
+    return m.group(1).strip() if m else text
+
+
+def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
+                 skill: Skill, *, dry_run: bool, limit: int) -> int:
+    """Run one vault workflow over that vault's un-processed items."""
+    items = [i for i in store.items()
+             if i.get("vault") == vault.name and i.get("lane") == "library"
+             and not (i.get("meta") or {}).get("workflow")]
+    groups = group_by_session(items)
+    if len(groups) > limit:
+        log("info", "backlog_capped", deferred=len(groups) - limit)
+        groups = groups[:limit]
+    if not groups:
+        return 0
+
+    written = 0
+    used: set[str] = set()
+    for group in groups:
+        date = _when(group[0])[:10]
+        rel = str(skill.dispatch.get("path") or "{date}.md").format(date=date)
+        # Two sessions on one day — an afternoon practica and an evening
+        # class — resolve to the same path. Suffix the second rather than
+        # merging them, because they may be different teachers and the
+        # distinction is not recoverable once lost. Only within a pass: a
+        # path that already exists on disk is left to write_note to refuse,
+        # so a re-run cannot quietly produce a second copy of a note that
+        # is already there.
+        if rel in used:
+            stem, dot, ext = rel.rpartition(".")
+            n = 2
+            while f"{stem}-{n}{dot}{ext}" in used:
+                n += 1
+            rel = f"{stem}-{n}{dot}{ext}"
+        used.add(rel)
+        prompt = skill.body.replace("{memos}", render_memos(group))
+        if dry_run:
+            log("info", "would_write", path=rel, memos=len(group), date=date)
+            continue
+        content = _strip_fence(_llm(config, skill, prompt))
+        try:
+            res = write_note(
+                vault_root=vault.resolved_path, rel_path=rel, content=content + "\n",
+                message=f"localai/{skill.name}: {date} ({len(group)} memos)",
+            )
+        except VaultWriteError as exc:
+            log("warn", "skipped", path=rel, error=str(exc))
+            continue
+        for item in group:
+            meta = dict(item.get("meta") or {})
+            meta["workflow"] = skill.name
+            store.update(item["id"], lane="done")
+        log("info", "wrote", path=rel, memos=len(group),
+            committed=res.committed, sha=(res.sha or "")[:12],
+            ungoverned=res.ungoverned)
+        written += 1
+    return written
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("command", help="'triage' or a workflow name (e.g. class-note)")
+    ap.add_argument("--vault", help="restrict to one vault")
+    ap.add_argument("--limit", type=int, default=25,
+                    help="cap per pass; the remainder is logged, not dropped")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    config = load_config()
+    store = InboxStore(config.data_logging.dir)
+
+    if args.command == "triage":
+        n = triage(config, store, args.limit)
+        log("info", "triaged", count=n)
+        return 0
+
+    registry = SkillRegistry(watch=False, vault_dirs=vault_skill_dirs())
+    ran = 0
+    for vault in config.vaults:
+        if args.vault and vault.name != args.vault:
+            continue
+        skill = registry.get(args.command, vault=vault.name)
+        if skill is None:
+            continue
+        if not skill.is_workflow:
+            log("error", "not_a_workflow", skill=args.command, vault=vault.name)
+            return 2
+        ran += run_workflow(config, store, vault, skill,
+                            dry_run=args.dry_run, limit=args.limit)
+    if ran == 0:
+        log("info", "nothing_to_do", command=args.command)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

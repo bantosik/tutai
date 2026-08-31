@@ -104,9 +104,11 @@ class _Models:
         # `/annotate/stats` (per-skill activation/miss counts). Same files,
         # same hot reload, separate instance — keeps client/server
         # decoupled.
-        from localai.skills import SkillRegistry
+        from localai.skills import SkillRegistry, vault_skill_dirs
         try:
-            self.skills = SkillRegistry(watch=True, poll_s=2.0)
+            self.skills = SkillRegistry(
+                watch=True, poll_s=2.0, vault_dirs=vault_skill_dirs()
+            )
         except Exception:
             logger.exception("server-side SkillRegistry init failed")
             self.skills = None  # type: ignore[assignment]
