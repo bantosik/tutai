@@ -7,6 +7,13 @@ here with zero UI changes. The single format-aware nicety: a response
 that parses as a JSON array of {front, back, ...} objects is rendered
 as flashcard rows and becomes exportable as Anki-importable TSV.
 
+The `library` lane renders as a dense table — one line per item, click a
+row to expand it — because the library is not swept, it is searched: you
+arrive with a question, not to triage. Every other lane keeps the card
+list, because those hold decisions and a decision needs its content
+visible without a click. That split is why 119 ingested memos do not have
+to make the surface worse.
+
 Tabs are lanes (see inbox.VALID_LANES), rendered from whatever lanes
 actually hold items — `library` and `triage` always, the rest only once
 something is in them. So the run lanes appear by themselves when runs
@@ -82,6 +89,22 @@ INBOX_HTML = """<!DOCTYPE html>
             margin-bottom: 14px; font-size: 12px; }
   .detail div { margin: 2px 0; }
   .detail .when { color: #888; margin-right: 6px; }
+  input[type=search] { font: inherit; padding: 5px 8px; border: 1px solid #8888;
+                       border-radius: 6px; background: #fff2; width: 200px; }
+  table.lib { border-collapse: collapse; width: 100%; }
+  table.lib tr.r { cursor: pointer; border-bottom: 1px solid #8882; }
+  table.lib tr.r:hover td { background: #8881; }
+  table.lib td { padding: 5px 8px 5px 0; vertical-align: baseline; }
+  table.lib tr.r:not(.unread) { opacity: 0.6; }
+  .c-dot { width: 14px; color: #4a90e2; font-size: 11px; }
+  tr:not(.unread) .c-dot { color: #8886; }
+  .c-src { width: 14px; color: #888; }
+  .c-skill { width: 130px; font-size: 12px; color: #888; white-space: nowrap; }
+  .c-when { width: 96px; font-size: 12px; color: #888; white-space: nowrap;
+            font-variant-numeric: tabular-nums; }
+  .c-prev { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            max-width: 0; }
+  table.lib tr.x td { padding: 0 0 10px; }
 </style>
 </head>
 <body>
@@ -89,6 +112,7 @@ INBOX_HTML = """<!DOCTYPE html>
   <div class="toolbar">
     <div class="tabs" id="tabs"></div>
     <select id="skillFilter" onchange="render()"></select>
+    <input type="search" id="q" placeholder="search…" oninput="onSearch()">
     <span id="stat"></span>
     <span style="flex:1"></span>
     <button onclick="load(true)">Refresh</button>
@@ -104,6 +128,8 @@ INBOX_HTML = """<!DOCTYPE html>
 <script>
 let ITEMS = [];
 let LANE = "library";
+let SEARCH = "";
+const EXPANDED = new Set();  // library rows opened by a click
 // Lanes that get a tab even when empty: the two the user acts in. The
 // rest (running/review/done/failed/lapsed) appear once populated.
 const PINNED_LANES = ["library", "triage"];
@@ -146,7 +172,9 @@ function renderTabs() {
                              ...(LANE === "all" ? [] : [LANE])])];
   document.getElementById("tabs").innerHTML =
     [...lanes, "all"].map(l => {
-      const n = l === "all" ? ITEMS.length : (unread[l] || 0);
+      const n = l === "all"
+        ? ITEMS.filter(i => !i.read).length
+        : (unread[l] || 0);
       return `<button data-lane="${l}" class="${l === LANE ? "active" : ""}" ` +
              `onclick="setLane('${l}')">${l}` +
              (n ? `<span class="n">${n}</span>` : "") + `</button>`;
@@ -159,11 +187,26 @@ function setLane(l) {
   render();
 }
 
+// Search spans everything the item actually carries, the ingest metadata
+// included — for a memo the only handle you remember may be roughly when
+// you recorded it, which lives in the filename.
+function haystack(i) {
+  return [i.skill, i.response, i.transcript, i.snippet,
+          (i.meta || {}).source].join(" ").toLowerCase();
+}
+
+function onSearch() {
+  SEARCH = document.getElementById("q").value.trim().toLowerCase();
+  render();
+}
+
 function visible() {
   const skill = document.getElementById("skillFilter").value || "all";
   return ITEMS.filter(i =>
     (LANE === "all" || i.lane === LANE) &&
-    (skill === "all" || i.skill === skill));
+    (skill === "all" || i.skill === skill) &&
+    (!SEARCH || haystack(i).includes(SEARCH)))
+    .sort((a, b) => String(whenOf(b)).localeCompare(String(whenOf(a))));
 }
 
 // A response that parses as a JSON array of objects with front+back keys
@@ -206,10 +249,73 @@ function render() {
   btn.textContent = `Export Anki TSV (${nCards})`;
   const list = document.getElementById("list");
   if (!items.length) {
-    list.innerHTML = `<div class="empty">Nothing in ${LANE}.</div>`;
+    list.innerHTML = SEARCH
+      ? `<div class="empty">No match for “${esc(SEARCH)}” in ${LANE}.</div>`
+      : `<div class="empty">Nothing in ${LANE}.</div>`;
     return;
   }
-  list.innerHTML = items.map(i => {
+  // The library is searched, not swept, so it gets one line per item and
+  // expands on demand. Lanes holding decisions keep the card list.
+  list.innerHTML = LANE === "library"
+    ? tableHtml(items)
+    : items.map(cardHtml).join("");
+}
+
+// One character of provenance: who put this here. Redundant today, when
+// the skill badge already says `voice-memo` versus `en-flashcard` — it
+// earns its column when agents start proposing items nobody asked for.
+const SRC_GLYPH = {skill: "✱", memo: "◉", agent: "▷"};
+const SRC_TITLE = {skill: "produced by a skill", memo: "ingested from outside",
+                   agent: "proposed by an agent"};
+
+// An ingested memo's `ts` is when the ingest ran, which for a backfill is
+// the same minute for all 110 of them — useless for telling a 2021 memo
+// from this morning's. `meta.source_mtime` is when the recording was
+// actually made, so that is the date shown and sorted on when present.
+function whenOf(i) {
+  return (i.meta || {}).source_mtime || i.ts;
+}
+
+function shortDate(ts) {
+  const d = new Date(ts);
+  const p = n => String(n).padStart(2, "0");
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${String(d.getFullYear()).slice(2)} ` +
+         `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function previewText(i) {
+  const cards = parseCards(i.response);
+  const raw = cards ? cards.map(c => c.front).join(" · ") : (i.response || "");
+  return raw.replace(/\\s+/g, " ").trim();
+}
+
+function toggleRow(id) {
+  EXPANDED.has(id) ? EXPANDED.delete(id) : EXPANDED.add(id);
+  render();
+}
+
+function tableHtml(items) {
+  return `<table class="lib">` + items.map(i => {
+    const row = `<tr class="r${i.read ? "" : " unread"}" onclick="toggleRow('${i.id}')">` +
+      `<td class="c-dot" title="${i.read ? "mark unread" : "mark read"}" ` +
+      `onclick="event.stopPropagation();patch('${i.id}',{read:${!i.read}})">` +
+      `${i.read ? "○" : "●"}</td>` +
+      `<td class="c-src" title="${SRC_TITLE[i.source] || esc(i.source || "")}">` +
+      `${SRC_GLYPH[i.source] || "·"}</td>` +
+      `<td class="c-skill">${esc(i.skill)}</td>` +
+      `<td class="c-when" title="added ${shortDate(i.ts)}">` +
+      `${shortDate(whenOf(i))}</td>` +
+      `<td class="c-prev">${esc(previewText(i).slice(0, 200))}</td></tr>`;
+    // stopPropagation on the expanded cell: its buttons must not also
+    // collapse the row out from under the click that hit them.
+    return row + (EXPANDED.has(i.id)
+      ? `<tr class="x"><td colspan="5" onclick="event.stopPropagation()">` +
+        `${cardHtml(i)}</td></tr>`
+      : "");
+  }).join("") + `</table>`;
+}
+
+function cardHtml(i) {
     const cards = parseCards(i.response);
     const editing = EDITING === i.id;
     const ce = editing ? ' contenteditable="true"' : "";
@@ -221,7 +327,8 @@ function render() {
             ? `<div class="extra" data-f="example"${ce}>${esc(c.example ?? "")}</div>` : "") +
           `</td></tr>`).join("") + `</table>`
       : `<div class="response">${esc(i.response)}</div>`;
-    const when = new Date(i.ts).toLocaleString();
+    // Same rule as the table: when it happened, not when we noticed.
+    const when = new Date(whenOf(i)).toLocaleString();
     return `
     <div class="row ${i.read ? "" : "unread"}${i.starred ? " starred" : ""}">
       <div class="meta">
@@ -245,7 +352,6 @@ function render() {
         <button onclick="del('${i.id}')">Delete</button>
       </div>
     </div>`;
-  }).join("");
 }
 
 async function patch(id, changes) {

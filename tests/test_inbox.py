@@ -171,3 +171,47 @@ def test_delete_and_export_stamp_survive_the_new_fields(tmp_path: Path) -> None:
     assert [i["id"] for i in items] == [keep]
     assert items[0]["exported"]
     assert items[0]["lane"] == "library"
+
+
+# ── content identity ─────────────────────────────────────────────────────
+
+def test_content_hash_and_source_are_stored(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    item = _add(store, source="memo", content_hash="deadbeef",
+                meta={"source": "a.m4a", "language": "pl"})
+    assert item["source"] == "memo"
+    assert item["content_hash"] == "deadbeef"
+    assert item["meta"]["language"] == "pl"
+
+
+def test_find_by_content_hash(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    wanted = _add(store, content_hash="aaa")["id"]
+    _add(store, content_hash="bbb")
+    found = store.find_by_content_hash("aaa")
+    assert found is not None and found["id"] == wanted
+    assert store.find_by_content_hash("ccc") is None
+
+
+def test_add_rejects_an_unknown_source(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    with pytest.raises(ValueError, match="unknown source"):
+        _add(store, source="telepathy")
+
+
+def test_source_defaults_to_skill_for_legacy_items(tmp_path: Path) -> None:
+    store = _write_legacy(
+        tmp_path,
+        {"op": "add", "id": "abc", "ts": "2026-07-22T10:00:00+00:00",
+         "skill": "en-flashcard", "response": "r", "status": "new"},
+    )
+    assert store.items()[0]["source"] == "skill"
+
+
+def test_absent_hash_and_meta_are_not_written(tmp_path: Path) -> None:
+    # Items that have no content identity should not carry empty keys that
+    # later code could mistake for "hashed, but to nothing".
+    store = _store(tmp_path)
+    item = _add(store)
+    assert "content_hash" not in item
+    assert "meta" not in item

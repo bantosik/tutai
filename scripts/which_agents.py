@@ -65,6 +65,7 @@ NO_RESTART = {
     "cli_ocr.py",
     "doctor.py",
     "logscan.py",
+    "ingest.py",
 }
 
 LABELS = {MENUBAR: "com.localai.menubar", SERVER: "com.localai.server"}

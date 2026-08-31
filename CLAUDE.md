@@ -209,6 +209,43 @@ Two surfaces, deliberately not three:
   number. Polls every 30s on a worker thread — `rumps.Timer` fires on the
   main thread and a dead server must not freeze the menu.
 
+## Ingest — `localai-ingest`
+
+Takes finished voice-memo transcripts from `~/VoiceMemoTranscripts` into
+the inbox `library` lane. [`ingest.py`](src/localai/ingest.py) is
+deliberately the same shape as the two upstream stages it follows:
+`flock` on its own ledger (an overlapping fire is a no-op), ledger entry
+only after the POST lands, filename order rather than mtime, and a
+backlog cap that logs what it deferred instead of truncating silently.
+
+```bash
+localai-ingest                    # one pass over whatever is new
+localai-ingest --dry-run          # say what it would do, touch nothing
+localai-ingest --max-files 200    # backfill; the default cap is 50
+```
+
+Reconciliation by scan, not a watcher — the scan treats "already
+present" and "just arrived" identically, so the backlog sitting on disk
+is ingested by the same code path as tomorrow's arrivals, with no
+separate backfill mode and nothing missed while nothing was running.
+
+Wire it as a third stage in `vmpipeline.sh` (it emits one JSON object per
+line on stderr and keeps stdout empty, which is what that script's tagger
+expects), or run it by hand.
+
+**Identity.** `POST /inbox/ingest` hashes the transcript text
+(sha256, stripped, not normalised) and refuses a second copy of content
+it already holds. The ledger is the fast path; the hash is the one that
+cannot drift, so a lost ledger replays harmlessly. It also collapses
+genuine duplicates — the initial backfill of 119 transcripts produced
+110 items, the nine collisions all being Whisper hallucinating the same
+text on silence.
+
+The hash is what later stages key their output on
+`(content_hash, stage, prompt_version, model_id)`, so a changed prompt
+can be re-run over history without redoing transcription — which stays
+keyed on its own source file and is never touched again.
+
 ## Inbox UI
 
 Menu bar → **Open Inbox**, or `http://127.0.0.1:8765/inbox`.
@@ -240,9 +277,20 @@ on read (`inbox._with_lane`): every legacy status maps to `library`,
 happened, so writing one would record an event that did not occur.
 
 - Tabs are lanes, rendered from whichever lanes hold items (`library` and
-  `triage` always). Tab counts are *unread*, not total. Per-skill filter;
-  polls every 5s.
-- The dot in each row's meta line toggles read/unread.
+  `triage` always). Tab counts are *unread*, not total. Per-skill filter
+  plus a search box spanning skill, response, transcript, snippet and the
+  ingest metadata; polls every 5s.
+- The `library` lane renders as a **dense table** — one line per item,
+  click to expand — because the library is searched, not swept: you
+  arrive with a question. Every other lane keeps the card list, because
+  those hold decisions and a decision needs its content visible without a
+  click. That split is what lets 110 ingested memos land without making
+  the surface worse.
+- Dates shown are when the item *happened* (`meta.source_mtime` for an
+  ingested memo), not when it was added — a backfill stamps 110 items
+  with the same ingest minute, which tells you nothing.
+- The dot toggles read/unread. One glyph of provenance per row: `✱` skill,
+  `◉` ingested, `▷` proposed by an agent.
 - Responses that parse as JSON `[{front, back, example?}]` render as
   flashcard rows; "Export Anki TSV (N)" downloads every not-yet-exported
   flashcard (regardless of tab/skill filter; explanations etc. never

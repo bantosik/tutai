@@ -1567,6 +1567,55 @@ async def inbox_add(req: InboxAddRequest) -> dict[str, Any]:
     return {"ok": True, "id": item["id"]}
 
 
+class InboxIngestRequest(BaseModel):
+    text: str
+    # What produced it — shown as the badge, and the thing a skill filter
+    # filters on. "voice-memo" for the transcript stage.
+    skill: str = "voice-memo"
+    source: str = "memo"
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/inbox/ingest")
+async def inbox_ingest(req: InboxIngestRequest) -> dict[str, Any]:
+    """Take content from outside the voice path into the library.
+
+    The server hashes the text rather than trusting a caller-supplied
+    digest: the identity rule is one-way (later stages key their output
+    on it) and it belongs in exactly one place. sha256 of the text as
+    written, not of the source bytes and not normalised — the text is
+    what the downstream LLM stages actually consume, so a re-transcription
+    producing identical text correctly lands on the same key, and a
+    normalisation rule would be one more thing that could change and move
+    every hash with it.
+
+    Idempotent by content: re-posting the same text returns the existing
+    item instead of a second copy, so a caller that lost its ledger
+    replays harmlessly.
+    """
+    import hashlib
+
+    m = _models_or_500()
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(422, "empty text")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    existing = m.inbox.find_by_content_hash(digest)
+    if existing is not None:
+        return {"ok": True, "id": existing["id"], "duplicate": True,
+                "content_hash": digest}
+
+    item = m.inbox.add(
+        skill=req.skill, snippet="", transcript="", response=text,
+        source=req.source, content_hash=digest, meta=req.meta or None,
+    )
+    logger.info("[inbox] ingest source=%s skill=%s id=%s chars=%d hash=%s",
+                req.source, req.skill, item["id"], len(text), digest[:12])
+    return {"ok": True, "id": item["id"], "duplicate": False,
+            "content_hash": digest}
+
+
 @app.post("/inbox/update")
 async def inbox_update(req: InboxUpdateRequest) -> dict[str, Any]:
     m = _models_or_500()

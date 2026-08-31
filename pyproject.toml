@@ -46,6 +46,7 @@ localai-intent = "localai.cli_intent:main"
 localai-dispatch = "localai.cli_dispatch:main"
 localai-ocr = "localai.cli_ocr:main"
 localai-server = "localai.server_main:main"
+localai-ingest = "localai.ingest:main"
 localai-doctor = "localai.doctor:main"
 localai-logscan = "localai.logscan:main"
 

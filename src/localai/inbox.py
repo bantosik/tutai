@@ -71,6 +71,15 @@ VALID_LANES = (
     "library", "triage", "running", "review", "done", "failed", "lapsed",
 )
 
+# What produced an item. Drives the provenance glyph in the UI and, once
+# agents propose work, the difference between "I asked for this" and
+# "something offered it". Listed complete for the same reason lanes are.
+#
+#   skill  a skill ran — spoken, or pressed on the deck
+#   memo   ingested from outside; a voice memo transcript today
+#   agent  proposed by a run rather than asked for by a person
+VALID_SOURCES = ("skill", "memo", "agent")
+
 # Pre-lane items carry only `status`. Everything the old inbox held was
 # durable skill output, so every legacy status maps to `library`; the
 # seen/unseen half of what `status` meant becomes `read`.
@@ -88,12 +97,13 @@ _LEGACY_STATUS_LANE: dict[str, tuple[str, bool]] = {
 
 
 def _with_lane(item: dict[str, Any]) -> dict[str, Any]:
-    """Supply `lane`/`read` for items written before they existed.
+    """Supply `lane`/`read`/`source` for items written before they existed.
 
     Explicit values always win — this only fills what is absent, so an
     item deliberately marked unread stays unread even though its legacy
     `status` says "done".
     """
+    item.setdefault("source", "skill")
     if "lane" in item and "read" in item:
         return item
     lane, read = _LEGACY_STATUS_LANE.get(
@@ -130,15 +140,32 @@ class InboxStore:
         response: str,
         uid: int | None = None,
         lane: str = "library",
+        source: str = "skill",
+        content_hash: str | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Append a new item and return it (with generated id).
 
         `lane` defaults to `library` because that is what a skill sink
         produces: a durable result, terminal on arrival. Callers that
         enqueue a decision pass `triage` explicitly.
+
+        `content_hash` is what makes an item re-derivable. Later stages
+        key their output on (content_hash, stage, prompt_version, model)
+        so a changed prompt can be re-run over history without redoing
+        the expensive stable work — transcription in particular, which
+        stays keyed on its own source file and is never touched again.
+        Set it at the point the content enters the system; `id` is
+        random and says nothing about what the item holds.
+
+        `meta` is free-form provenance for the source that produced the
+        item (a memo's filename, duration, detected language). The store
+        never interprets it.
         """
         if lane not in VALID_LANES:
             raise ValueError(f"unknown lane: {lane!r} (expected one of {VALID_LANES})")
+        if source not in VALID_SOURCES:
+            raise ValueError(f"unknown source: {source!r} (expected one of {VALID_SOURCES})")
         item = {
             "op": "add",
             "id": uuid.uuid4().hex[:12],
@@ -150,11 +177,25 @@ class InboxStore:
             "lane": lane,
             "read": False,
             "starred": False,
+            "source": source,
         }
+        if content_hash:
+            item["content_hash"] = content_hash
+        if meta:
+            item["meta"] = meta
         if uid is not None:
             item["uid"] = uid
         self._append(item)
         return item
+
+    def find_by_content_hash(self, content_hash: str) -> dict[str, Any] | None:
+        """The existing item for this content, if any. Ingest uses it so a
+        lost stage ledger re-ingests nothing: the ledger is the fast path,
+        the hash is the one that cannot drift."""
+        for item in self.items():
+            if item.get("content_hash") == content_hash:
+                return item
+        return None
 
     def update(self, item_id: str, **changes: Any) -> bool:
         """Record a partial update. Returns False when the id is unknown
