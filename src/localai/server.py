@@ -1509,6 +1509,12 @@ class InboxAddRequest(BaseModel):
 
 class InboxUpdateRequest(BaseModel):
     id: str
+    # `lane` is where the item sits in the machine, `read` is whether the
+    # user has looked at it. `status` is the pre-lane field that conflated
+    # the two; still accepted so an old client cannot 422, never written
+    # by this server's own UI.
+    lane: str | None = None
+    read: bool | None = None
     status: str | None = None
     starred: bool | None = None
     note: str | None = None
@@ -1522,6 +1528,19 @@ class InboxDeleteRequest(BaseModel):
 
 class InboxMarkExportedRequest(BaseModel):
     ids: list[str]
+
+
+@app.get("/status")
+async def status() -> dict[str, Any]:
+    """What is running, what is queued, what failed, what needs me.
+
+    Folds the inbox journal and reads the voice-memo pipeline's own
+    records (see localai.status). Runs off the event loop because it
+    shells out to launchctl — cheap, but not zero.
+    """
+    from localai.status import snapshot
+    m = _models_or_500()
+    return await _run_in_thread(snapshot, m.inbox)
 
 
 @app.get("/inbox")
@@ -1552,7 +1571,8 @@ async def inbox_add(req: InboxAddRequest) -> dict[str, Any]:
 async def inbox_update(req: InboxUpdateRequest) -> dict[str, Any]:
     m = _models_or_500()
     changes = {k: v for k, v in
-               (("status", req.status), ("starred", req.starred), ("note", req.note),
+               (("lane", req.lane), ("read", req.read), ("status", req.status),
+                ("starred", req.starred), ("note", req.note),
                 ("response", req.response), ("exported", req.exported))
                if v is not None}
     if not m.inbox.update(req.id, **changes):

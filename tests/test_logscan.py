@@ -174,3 +174,43 @@ def test_truncated_file_is_re_read_from_the_start(tmp_path) -> None:
 
 def test_missing_file_is_not_an_error(tmp_path) -> None:
     assert read_lines(tmp_path / "nope.log", 0) == ([], 0)
+
+
+# ── JSONL event lines (the voice-memo pipeline) ──────────────────────────
+
+def test_jsonl_events_shape_by_stage_level_event() -> None:
+    # Same failure, three different recordings: one finding with a count,
+    # not three findings. The filenames match none of the generic
+    # substitutions, so without the JSON branch these never collapse.
+    def line(name: str) -> str:
+        return (
+            '{"ts": "2026-08-27T09:12:20+02:00", "stage": "vmtranscribe", '
+            f'"level": "warn", "event": "failed", "file": "{name}", '
+            '"error": "ffmpeg could not decode the audio", "attempts": 2}'
+        )
+
+    shapes = {normalise(line(n)) for n in
+              ("20250320 223714-9769F1AA.m4a", "20250827 201452-1A807D00.m4a",
+               "20251018 114624-24313919.m4a")}
+    assert shapes == {"vmtranscribe warn failed"}
+
+
+def test_jsonl_different_events_stay_distinct() -> None:
+    base = '{"ts": "2026-08-31T13:13:49+02:00", "stage": "vmtranscribe", "level": "error", '
+    assert (normalise(base + '"event": "gave_up"}')
+            != normalise(base + '"event": "pass_abandoned"}'))
+
+
+def test_pipeline_info_lines_are_benign_by_level_not_by_event_name() -> None:
+    # A future stage's new info event must not need a new pattern here,
+    # and a new failure must not be hidden by one.
+    info = ('{"ts": "2026-08-31T13:28:54+02:00", "stage": "vmtranscribe", '
+            '"level": "info", "event": "some_future_event", "file": "x.m4a"}')
+    err = ('{"ts": "2026-08-31T13:13:49+02:00", "stage": "vmtranscribe", '
+           '"level": "error", "event": "pass_abandoned", "error": "oMLX returned 500"}')
+    assert is_benign(info)
+    assert not is_benign(err)
+
+
+def test_non_json_line_still_uses_the_generic_shape() -> None:
+    assert normalise("dyld[760]: Library not loaded") == normalise("dyld[764]: Library not loaded")

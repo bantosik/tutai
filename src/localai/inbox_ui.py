@@ -7,6 +7,13 @@ here with zero UI changes. The single format-aware nicety: a response
 that parses as a JSON array of {front, back, ...} objects is rendered
 as flashcard rows and becomes exportable as Anki-importable TSV.
 
+Tabs are lanes (see inbox.VALID_LANES), rendered from whatever lanes
+actually hold items — `library` and `triage` always, the rest only once
+something is in them. So the run lanes appear by themselves when runs
+start existing, with no change here. Read/unread is the dot in each
+row's meta line, deliberately not a tab: "have I looked at this" is not
+a position in the machine.
+
 Served by server.py's /inbox endpoint; kept in its own module the same
 way registers_ui.py is (server.py is long enough already).
 """
@@ -34,11 +41,14 @@ INBOX_HTML = """<!DOCTYPE html>
   .tabs button:first-child { border-radius: 6px 0 0 6px; }
   .tabs button:last-child  { border-radius: 0 6px 6px 0; border-right-width: 1px; }
   .tabs button.active { background: #4a90e2; color: white; border-color: #4a90e2; }
+  .tabs .n { opacity: 0.6; margin-left: 4px; font-variant-numeric: tabular-nums; }
   .row { border: 1px solid #8884; border-radius: 8px; padding: 12px;
-         margin-bottom: 10px; }
-  .row.done     { border-left: 3px solid #5fb364; opacity: 0.75; }
-  .row.archived { opacity: 0.5; }
+         margin-bottom: 10px; opacity: 0.72; }
+  .row.unread   { border-left: 3px solid #4a90e2; opacity: 1; }
   .row.starred  { border-left: 3px solid #f0c040; }
+  .dot { border: none; background: none; padding: 0; cursor: pointer;
+         font-size: 13px; line-height: 1; color: #4a90e2; }
+  .row:not(.unread) .dot { color: #8886; }
   .meta { font-size: 12px; color: #888; margin-bottom: 6px; display: flex;
           gap: 12px; flex-wrap: wrap; align-items: center; }
   .badge { display: inline-block; padding: 1px 6px; border-radius: 3px;
@@ -60,17 +70,24 @@ INBOX_HTML = """<!DOCTYPE html>
   .actions { display: flex; gap: 6px; margin-top: 8px; align-items: center; }
   .actions .spacer { flex: 1; }
   .empty { color: #888; text-align: center; padding: 32px 0; }
+  .strip { display: flex; gap: 20px; flex-wrap: wrap; align-items: baseline;
+           font-size: 12px; color: #888; margin: -6px 0 14px; }
+  .strip .grp { display: flex; gap: 6px; align-items: baseline; }
+  .strip .k { font-size: 10px; letter-spacing: 0.07em; text-transform: uppercase;
+              opacity: 0.65; }
+  .strip b { font-weight: 600; font-variant-numeric: tabular-nums; color: inherit; }
+  .strip .bad { color: #d9534f; }
+  .strip .more { cursor: pointer; text-decoration: underline dotted; }
+  .detail { border: 1px solid #d9534f55; border-radius: 8px; padding: 10px 12px;
+            margin-bottom: 14px; font-size: 12px; }
+  .detail div { margin: 2px 0; }
+  .detail .when { color: #888; margin-right: 6px; }
 </style>
 </head>
 <body>
   <h1>LocalAI inbox</h1>
   <div class="toolbar">
-    <div class="tabs" id="tabs">
-      <button data-status="new" class="active" onclick="setTab('new')">New</button>
-      <button data-status="done" onclick="setTab('done')">Done</button>
-      <button data-status="archived" onclick="setTab('archived')">Archived</button>
-      <button data-status="all" onclick="setTab('all')">All</button>
-    </div>
+    <div class="tabs" id="tabs"></div>
     <select id="skillFilter" onchange="render()"></select>
     <span id="stat"></span>
     <span style="flex:1"></span>
@@ -80,11 +97,16 @@ INBOX_HTML = """<!DOCTYPE html>
     </label>
     <button id="ankiBtn" onclick="exportAnki()">Export Anki TSV</button>
   </div>
+  <div id="strip" class="strip"></div>
+  <div id="detail" class="detail" hidden></div>
   <div id="list"></div>
 
 <script>
 let ITEMS = [];
-let TAB = "new";
+let LANE = "library";
+// Lanes that get a tab even when empty: the two the user acts in. The
+// rest (running/review/done/failed/lapsed) appear once populated.
+const PINNED_LANES = ["library", "triage"];
 let EDITING = null;       // id of the item whose cards are being edited
 const OPEN = new Set();   // ids with their source snippet expanded
 let LAST_RAW = null;      // last /inbox/items body, to skip no-op renders
@@ -105,20 +127,42 @@ async function load(force = false) {
   sel.innerHTML = '<option value="all">all skills</option>' +
     skills.map(s => `<option value="${s}">${s}</option>`).join("");
   sel.value = skills.includes(prev) ? prev : "all";
+  renderTabs();
   render();
 }
 
-function setTab(t) {
-  TAB = t;
-  document.querySelectorAll("#tabs button").forEach(b =>
-    b.classList.toggle("active", b.dataset.status === t));
+// One tab per pinned lane plus any lane holding items, then "all". Counts
+// are unread-per-lane, not total: a library of 200 read items should not
+// look like 200 things demanding attention.
+function renderTabs() {
+  const total = {}, unread = {};
+  for (const i of ITEMS) {
+    total[i.lane] = (total[i.lane] || 0) + 1;
+    if (!i.read) unread[i.lane] = (unread[i.lane] || 0) + 1;
+  }
+  // LANE itself is always included: selecting a lane that then empties
+  // must not remove the tab you are standing on.
+  const lanes = [...new Set([...PINNED_LANES, ...Object.keys(total).sort(),
+                             ...(LANE === "all" ? [] : [LANE])])];
+  document.getElementById("tabs").innerHTML =
+    [...lanes, "all"].map(l => {
+      const n = l === "all" ? ITEMS.length : (unread[l] || 0);
+      return `<button data-lane="${l}" class="${l === LANE ? "active" : ""}" ` +
+             `onclick="setLane('${l}')">${l}` +
+             (n ? `<span class="n">${n}</span>` : "") + `</button>`;
+    }).join("");
+}
+
+function setLane(l) {
+  LANE = l;
+  renderTabs();
   render();
 }
 
 function visible() {
   const skill = document.getElementById("skillFilter").value || "all";
   return ITEMS.filter(i =>
-    (TAB === "all" || i.status === TAB) &&
+    (LANE === "all" || i.lane === LANE) &&
     (skill === "all" || i.skill === skill));
 }
 
@@ -147,14 +191,14 @@ function esc(s) {
 // Archived items only ever export in full-deck mode.
 function exportScope() {
   const all = document.getElementById("inclExported").checked;
-  return ITEMS.filter(i => parseCards(i.response) &&
-    (all || (!i.exported && i.status !== "archived")));
+  return ITEMS.filter(i => parseCards(i.response) && (all || !i.exported));
 }
 
 function render() {
   const items = visible();
+  const unread = items.filter(i => !i.read).length;
   document.getElementById("stat").textContent =
-    `${items.length} item(s)`;
+    `${items.length} item(s)` + (unread ? ` · ${unread} unread` : "");
   const pending = exportScope();
   const nCards = pending.reduce((n, i) => n + parseCards(i.response).length, 0);
   const btn = document.getElementById("ankiBtn");
@@ -162,7 +206,7 @@ function render() {
   btn.textContent = `Export Anki TSV (${nCards})`;
   const list = document.getElementById("list");
   if (!items.length) {
-    list.innerHTML = '<div class="empty">Nothing here. Copy a snippet, say a command, keep reading.</div>';
+    list.innerHTML = `<div class="empty">Nothing in ${LANE}.</div>`;
     return;
   }
   list.innerHTML = items.map(i => {
@@ -179,8 +223,10 @@ function render() {
       : `<div class="response">${esc(i.response)}</div>`;
     const when = new Date(i.ts).toLocaleString();
     return `
-    <div class="row ${i.status}${i.starred ? " starred" : ""}">
+    <div class="row ${i.read ? "" : "unread"}${i.starred ? " starred" : ""}">
       <div class="meta">
+        <button class="dot" title="${i.read ? "mark unread" : "mark read"}"
+                onclick="patch('${i.id}',{read:${!i.read}})">${i.read ? "○" : "●"}</button>
         <span class="badge">${esc(i.skill)}</span>
         ${i.exported ? `<span class="badge exported" title="exported ${new Date(i.exported).toLocaleString()}">Anki ✓</span>` : ""}
         <span>${when}</span>
@@ -189,9 +235,6 @@ function render() {
       ${i.snippet ? `<details class="snippet"${OPEN.has(i.id) ? " open" : ""} ontoggle="toggleSnip('${i.id}', this.open)"><summary>source snippet (${i.snippet.length} chars)</summary><blockquote>${esc(i.snippet)}</blockquote></details>` : ""}
       ${body}
       <div class="actions">
-        ${i.status === "new"
-          ? `<button onclick="patch('${i.id}',{status:'done'})">✓ Done</button>`
-          : `<button onclick="patch('${i.id}',{status:'new'})">↩ New</button>`}
         <button onclick="patch('${i.id}',{starred:${!i.starred}})">${i.starred ? "★" : "☆"}</button>
         <button onclick="copyResp('${i.id}')">Copy</button>
         ${cards ? (editing
@@ -199,8 +242,6 @@ function render() {
              <button onclick="cancelEdit()">Cancel</button>`
           : `<button onclick="startEdit('${i.id}')">Edit</button>`) : ""}
         <span class="spacer"></span>
-        ${i.status !== "archived"
-          ? `<button onclick="patch('${i.id}',{status:'archived'})">Archive</button>` : ""}
         <button onclick="del('${i.id}')">Delete</button>
       </div>
     </div>`;
@@ -294,8 +335,95 @@ async function exportAnki() {
   load();
 }
 
+// ── status strip ─────────────────────────────────────────────────────
+// The four questions on one line: what is running, what is queued, what
+// failed, what needs me. The voice-memo pipeline is included because it
+// is where work actually starts and nothing here used to show it — a
+// pass can abandon at 13:13 and recover at 13:28 with no one the wiser.
+//
+// `passes` is launchd's run counter, which ticks on quiet passes too, so
+// it is the liveness signal; `wrote` is only the last pass that had
+// something to say. A stalled pipeline shows a frozen counter long
+// before it shows a stale write.
+
+let STATUS = null;
+
+function ago(s) {
+  if (s == null) return "never";
+  if (s < 90) return `${Math.round(s)}s ago`;
+  if (s < 5400) return `${Math.round(s / 60)}m ago`;
+  if (s < 172800) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+
+function grp(label, body, bad) {
+  return `<span class="grp${bad ? " bad" : ""}"><span class="k">${label}</span>` +
+         `<span>${body}</span></span>`;
+}
+
+async function loadStatus() {
+  try {
+    STATUS = await (await fetch("/status")).json();
+  } catch (e) {
+    document.getElementById("strip").innerHTML =
+      grp("status", "server unreachable", true);
+    return;
+  }
+  const lanes = STATUS.inbox.lanes || {}, p = STATUS.pipeline || {};
+  const dead = (p.dead_letter || []).length;
+  const parts = [];
+
+  const inboxBits = [`<b>${lanes.triage || 0}</b> triage`,
+                     `<b>${STATUS.inbox.unread}</b> unread`];
+  for (const lane of ["running", "review", "failed"])
+    if (lanes[lane]) inboxBits.push(`<b>${lanes[lane]}</b> ${lane}`);
+  parts.push(grp("inbox", inboxBits.join(" · ")));
+
+  if (p.installed) {
+    const bad = p.last_exit !== 0;
+    parts.push(grp("memos",
+      `<b>${p.runs}</b> passes · exit <b>${p.last_exit}</b> · wrote ${ago(p.last_write_age_s)}`,
+      bad));
+  } else {
+    parts.push(grp("memos", "pipeline not installed"));
+  }
+
+  const problems = (p.recent || []).length;
+  if (dead || problems) {
+    const bits = [];
+    if (dead) bits.push(`<b>${dead}</b> dead-letter`);
+    if (problems) bits.push(`<b>${problems}</b> recent`);
+    parts.push(grp("failed",
+      `<span class="more" onclick="toggleDetail()">${bits.join(" · ")}</span>`, true));
+  }
+  document.getElementById("strip").innerHTML = parts.join("");
+  if (!document.getElementById("detail").hidden) renderDetail();
+}
+
+function toggleDetail() {
+  const el = document.getElementById("detail");
+  el.hidden = !el.hidden;
+  if (!el.hidden) renderDetail();
+}
+
+function renderDetail() {
+  const p = (STATUS || {}).pipeline || {};
+  const rows = [];
+  for (const d of p.dead_letter || [])
+    rows.push(`<div><span class="when">dead-letter</span><b>${esc(d.name)}</b> — ` +
+              `${esc(d.attempts)} attempts · ${esc(d.error)}</div>`);
+  for (const r of (p.recent || []).slice().reverse())
+    rows.push(`<div><span class="when">${esc((r.ts || "").slice(0, 16).replace("T", " "))}</span>` +
+              `${esc(r.stage || "")} ${esc(r.level || "")} <b>${esc(r.event || "")}</b> ` +
+              `${esc(r.error || r.message || "")}</div>`);
+  document.getElementById("detail").innerHTML =
+    rows.join("") || "<div>Nothing to report.</div>";
+}
+
 load();
-setInterval(load, 5000);   // results arrive while the user keeps reading
+loadStatus();
+setInterval(load, 5000);        // results arrive while the user keeps reading
+setInterval(loadStatus, 15000); // launchctl per poll — cheap, not free
 </script>
 </body>
 </html>

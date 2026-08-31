@@ -103,7 +103,7 @@ Four entry points, in the order you reach for them:
 | `make ci` | end of a work session | The full gate. **This is exactly what `.github/workflows/ci.yml` runs** — the workflow only checks out, installs, and calls `scripts/ci.sh`. |
 | `make doctor` | after install, or when the app misbehaves | Is this machine set up to run LocalAI *right now*: bundle linkage + freshness + signing identity, both agents running and not crash-looping, server reachable, model paths present, config parses, log sizes — plus, when `llm_backend: remote`, that **oMLX** is listening and holds the models `llm_remote_model`/`llm_intent_fast_model` name. oMLX is verified, never provisioned (it is a separate Homebrew service with its own 45GB model store), and probed **without credentials**: an unauthenticated 401 already proves it is up, so doctor never reads `~/.omlx/settings.json`'s `auth` block. Exits non-zero on any failure; `scripts/install.sh` runs it automatically. Add `--full` to probe the microphone. |
 | `make types` | when touching typed code | pyright in `standard` mode, gated on a **ratchet**: `typing-baseline.json` records the per-file error count this repo tolerates, and `scripts/typecheck.py` fails only when a count *grows*. New code must be clean; existing debt can only shrink. After fixing something, `make types-update` re-records it. Included in `make ci`. |
-| `make monitor` | from time to time | `localai-logscan --since-last` — normalises log lines into shapes, subtracts a documented allowlist of benign patterns, and reports what is left: tracebacks, crash loops, and anything unexpected. Only shows what is new since the previous run. |
+| `make monitor` | from time to time | `localai-logscan --since-last` — normalises log lines into shapes, subtracts a documented allowlist of benign patterns, and reports what is left: tracebacks, crash loops, and anything unexpected. Only shows what is new since the previous run. Now also scans `~/Library/Logs/vmpipeline.log`; a JSON line carrying an `event` is shaped by `stage level event`, so one broken recording retried three times is one finding with a count rather than three unrelated ones. |
 
 **Running CI locally**: `scripts/ci.sh` *is* CI, so `make ci` answers the
 question exactly. `act` cannot run the workflow — it executes jobs in Docker
@@ -148,6 +148,7 @@ block:
 | `/tmp/localai-server.out.log`     | server stdout (uvicorn access logs) |
 | `/tmp/localai-dispatch.log`       | per-action dispatcher trace (osascript calls, results) |
 | `~/.omlx/logs/server.log`         | oMLX server log |
+| `~/Library/Logs/vmpipeline.log`   | voice-memo pipeline (`projects/vmfetch`), one JSON object per line, every line tagged with its stage. Scanned by `localai-logscan` and surfaced in `/status`. |
 
 ```bash
 tail -f /tmp/localai-app.log /tmp/localai-server.err.log
@@ -171,17 +172,77 @@ Menu bar → **Open Annotator**, or `http://127.0.0.1:8765/annotate`.
 - "Export training pairs" downloads `training_pairs.jsonl` with everything
   the user has annotated — ready for fine-tuning or embedding+kNN.
 
+## Status — `/status`
+
+One answer to *what is running, what is queued, what failed, what needs
+me*, assembled by [`status.py`](src/localai/status.py) from three sources
+that nothing joined before:
+
+| Source | Answers |
+|---|---|
+| `inbox.jsonl` | lane counts + unread — what is queued, what needs me |
+| `launchctl print gui/<uid>/com.systizen.vmpipeline` | `runs` and `last exit code` — is the pipeline alive |
+| `~/Library/Logs/vmpipeline.log` | its most recent non-`info` lines — what failed |
+| `…/vmtranscribe/failures.jsonl` | recordings past `MAX_ATTEMPTS`: a real dead letter |
+
+`runs` is the heartbeat. The pipeline's own `PIPELINE.md` lists "no
+heartbeat" as a limitation — a clean pass writes nothing, so silence in
+the log is indistinguishable from a dead agent. launchd counts every
+pass including quiet ones, so the counter answers it without the pipeline
+having to touch a file. It resets on re-bootstrap and reboot, so read it
+as *is this alive*, not as a lifetime total. `wrote …` is only the last
+pass that had something to say — a stalled pipeline shows a frozen
+counter long before it shows a stale write.
+
+Every source degrades to `None` rather than raising: a machine without
+the voice-memo pipeline installed gets a status page about its inbox, not
+a 500.
+
+Two surfaces, deliberately not three:
+
+- **`/inbox` strip** — one line under the toolbar; the `failed` group is
+  clickable and expands the dead letter plus the last five problems.
+  Polls `/status` every 15s.
+- **Menu bar** — the *Memos* row (a readout, never clickable) and a count
+  on *Open Inbox*. The count is `triage` only, never unread: a menu bar
+  that reads 41 when nothing is owed is how a person learns to ignore a
+  number. Polls every 30s on a worker thread — `rumps.Timer` fires on the
+  main thread and a dead server must not freeze the menu.
+
 ## Inbox UI
 
 Menu bar → **Open Inbox**, or `http://127.0.0.1:8765/inbox`.
 
-Review queue for background skills (`output: inbox` — currently
-`en-flashcard`, `explain-snippet`, `fact-check`): copy a snippet while
-reading, say the command, keep reading; results wait here. Backed by
+Durable output for background skills (`output: inbox` — currently
+`en-flashcard`, `explain-snippet`, `fact-check`, `save-quote`,
+`save-place`): copy a snippet while reading, say the command, keep
+reading; results wait here. Backed by
 `~/.local/share/localai/data/inbox.jsonl` (append-only journal, server
 is the only writer — menu app POSTs `/inbox/add`).
 
-- Tabs New / Done / Archived / All + per-skill filter; polls every 5s.
+**Lanes, and why there are two fields.** An item carries a `lane` (where
+it sits in the machine) and a `read` flag (whether you have looked at
+it). The pre-lane `status` field answered both at once, which made a
+library of finished, durable skill output indistinguishable from a
+backlog of things waiting on someone — 41 items reading as "pending"
+when every one of them was simply output nobody had needed to act on.
+Only `lane` carries urgency. The vocabulary is fixed in
+`inbox.VALID_LANES`: `library` (durable output, terminal, unbounded),
+`triage` (an open decision, bounded and counted), `running`, `review`,
+`done`, `failed`, `lapsed`. Today only `library` is written; the run
+lanes are defined ahead of use because ops carrying a lane are permanent
+in an append-only journal, so *renaming* one later means migrating
+history.
+
+Items written before lanes existed carry only `status` and are derived
+on read (`inbox._with_lane`): every legacy status maps to `library`,
+`done`/`archived` map to read. Nothing was migrated — no transition ever
+happened, so writing one would record an event that did not occur.
+
+- Tabs are lanes, rendered from whichever lanes hold items (`library` and
+  `triage` always). Tab counts are *unread*, not total. Per-skill filter;
+  polls every 5s.
+- The dot in each row's meta line toggles read/unread.
 - Responses that parse as JSON `[{front, back, example?}]` render as
   flashcard rows; "Export Anki TSV (N)" downloads every not-yet-exported
   flashcard (regardless of tab/skill filter; explanations etc. never

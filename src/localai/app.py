@@ -15,6 +15,8 @@ import rumps
 from AppKit import NSImage, NSObject  # pyright: ignore[reportAttributeAccessIssue]
 from PyObjCTools import AppHelper
 
+from localai import client
+from localai.client import get_server_url
 from localai.config import AppConfig
 from localai.datalog import make_logger
 from localai.pipeline import Pipeline, _play_sound_async
@@ -102,6 +104,13 @@ class LocalAIApp(rumps.App):
         self._inbox_item = rumps.MenuItem(
             "Open Inbox", callback=self._open_inbox
         )
+        # Health row: the answer to "what failed last night" without
+        # opening anything. Never takes a callback — it is a readout, and
+        # a clickable row that does nothing is worse than a plain one.
+        # Reports the voice-memo pipeline because that is where work
+        # starts and no LocalAI surface used to show it at all.
+        self._health_item = rumps.MenuItem("Memos: …")
+        self._health_item.set_callback(None)
         # Selection-input skills need Accessibility. The System Settings
         # picker can't add a hidden-.venv symlinked python, so the app
         # registers itself via the AX prompt instead (selection.py).
@@ -125,6 +134,7 @@ class LocalAIApp(rumps.App):
 
         self.menu = [
             self._status_item,
+            self._health_item,
             None,
             self._pause_item,
             self._cancel_item,
@@ -164,6 +174,64 @@ class LocalAIApp(rumps.App):
         # Registers persisted from a previous session — render them now.
         self._refresh_registers()
         threading.Thread(target=self._bootstrap, daemon=True).start()
+        # Status poll. 30s: the numbers it shows move on a 15-minute
+        # pipeline timer and at human triage speed, so anything faster
+        # would spend launchctl calls to redraw the same row.
+        self._status_timer = rumps.Timer(self._poll_status, 30.0)
+        self._status_timer.start()
+        self._poll_status(None)
+
+    # ── status poll ──────────────────────────────────────────────────────
+
+    def _poll_status(self, _timer: rumps.Timer | None) -> None:
+        """Kick off a status fetch. rumps.Timer fires on the main thread,
+        so the HTTP call itself goes to a worker — a slow or dead server
+        must not freeze the menu bar."""
+        url = get_server_url()
+        if not url:
+            return
+        threading.Thread(target=self._fetch_status, args=(url,), daemon=True).start()
+
+    def _fetch_status(self, url: str) -> None:
+        try:
+            data = client.status(url)
+        except Exception as exc:
+            # Server down is a normal transient (it restarts on deploy),
+            # so this is a readout, not an error worth a traceback.
+            AppHelper.callAfter(self._apply_status, None, str(exc))
+            return
+        AppHelper.callAfter(self._apply_status, data, None)
+
+    def _apply_status(self, data: dict | None, error: str | None) -> None:
+        """Runs on the main thread. Badges the Inbox row with the count of
+        decisions waiting, and renders pipeline health on its own row.
+
+        The badge counts `triage` only — never unread. Unread is "have I
+        looked at this"; triage is "is something waiting on me". Merging
+        the two is exactly the conflation the inbox lanes removed, and a
+        menu bar that reads 41 when nothing is owed is how a person learns
+        to ignore a number.
+        """
+        if error is not None or not data:
+            self._health_item.title = "Memos: server unreachable"
+            self._inbox_item.title = "Open Inbox"
+            return
+        lanes = (data.get("inbox") or {}).get("lanes") or {}
+        triage = int(lanes.get("triage") or 0)
+        self._inbox_item.title = f"Open Inbox ({triage})" if triage else "Open Inbox"
+
+        p = data.get("pipeline") or {}
+        if not p.get("installed"):
+            self._health_item.title = "Memos: pipeline not installed"
+            return
+        dead = len(p.get("dead_letter") or [])
+        bits = [f"{p.get('runs', '?')} passes"]
+        if p.get("last_exit") not in (None, 0):
+            bits.append(f"last exit {p['last_exit']}")
+        if dead:
+            bits.append(f"{dead} dead-letter")
+        mark = "⚠ " if (dead or p.get("last_exit") not in (None, 0)) else ""
+        self._health_item.title = f"{mark}Memos: " + " · ".join(bits)
 
     def _set_icon(self, state: str) -> None:
         """Swap the status-item image to the SF Symbol matching `state`.

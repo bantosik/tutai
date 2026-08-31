@@ -33,6 +33,11 @@ DEFAULT_LOGS = [
     Path("/tmp/localai-server.out.log"),
     Path("/tmp/localai-dispatch.log"),
     Path("/tmp/localai-ocr.log"),
+    # The voice-memo pipeline (projects/vmfetch) keeps the best records in
+    # the system and was read by nothing here. Its own PIPELINE.md notes
+    # that a clean pass writes nothing, so absence of lines is not health —
+    # `localai-doctor` and /status read launchd's run counter for that.
+    Path("~/Library/Logs/vmpipeline.log").expanduser(),
 ]
 
 STATE_PATH = Path("~/.local/share/localai/logscan-state.json").expanduser()
@@ -65,6 +70,13 @@ BENIGN = [
     (r"^Using server https?://", "CLI banner naming the server it will call"),
     (r"^Copied to clipboard\.$", "CLI success message"),
     (r"^\s*$", "blank lines"),
+    (
+        r'^\{.*"level":\s*"info"',
+        "vmpipeline JSONL: level-info lines are routine by definition — the "
+        "same rule _ROUTINE_LEVELS applies to logging-module lines. Levels "
+        "warn and error still surface, so a new info event cannot become "
+        "noise and a new failure cannot be hidden by adding a pattern here",
+    ),
 ]
 
 _BENIGN_RE = [(re.compile(p), why) for p, why in BENIGN]
@@ -107,9 +119,34 @@ _SUBS = [
 ]
 
 
+def _json_shape(line: str) -> str | None:
+    """`stage level event` for a JSONL event line, else None."""
+    if not line.startswith("{"):
+        return None
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict) or "event" not in entry:
+        return None
+    return " ".join(str(entry.get(k, "?")) for k in ("stage", "level", "event"))
+
+
 def normalise(line: str) -> str:
-    """Collapse a log line to its shape."""
+    """Collapse a log line to its shape.
+
+    A JSON object carrying an `event` — the voice-memo pipeline emits one
+    per line — is shaped by `stage level event` alone. What varies in
+    those lines is a filename and an error string, and the substitutions
+    below do not collapse either (a recording is named
+    `20250320 223714-9769F1AA.m4a`, which matches neither `<n>` nor
+    `<hex>`). Without this, one broken recording retried three times
+    reads as three unrelated problems instead of one with a count.
+    """
     s = strip_timestamp(line.rstrip("\n"))
+    shape = _json_shape(s)
+    if shape is not None:
+        return shape
     for pattern, repl in _SUBS:
         s = pattern.sub(repl, s)
     return s.strip()

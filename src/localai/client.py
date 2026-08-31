@@ -113,6 +113,15 @@ def intent_fast(url: str, text: str) -> dict[str, Any]:
         return r.json()
 
 
+def status(url: str) -> dict[str, Any]:
+    """System status snapshot (see localai.status.snapshot). Used by the
+    menu bar to badge the Inbox row and report pipeline trouble."""
+    with _client(url) as c:
+        r = c.get("/status")
+        r.raise_for_status()
+        return r.json()
+
+
 def inbox_add(
     url: str, *, skill: str, snippet: str, transcript: str, response: str,
     uid: int | None = None,

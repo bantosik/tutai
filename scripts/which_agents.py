@@ -48,6 +48,7 @@ OWNERS: dict[str, set[str]] = {
     "composer.py": {SERVER},
     "inbox.py": {SERVER},
     "inbox_ui.py": {SERVER},
+    "status.py": {SERVER},
     # shared by both processes
     "intent_prompts.py": {MENUBAR, SERVER},
     "registers.py": {MENUBAR, SERVER},

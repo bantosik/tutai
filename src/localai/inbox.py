@@ -1,4 +1,4 @@
-"""Inbox — persistent queue of background-skill results.
+"""Inbox — durable, lane-structured store of skill and run output.
 
 Any LLM skill with `output: inbox` lands here instead of interrupting the
 user with a clipboard overwrite or a long notification. The flow it
@@ -12,10 +12,17 @@ line is an op:
 
     {"op": "add",    "id": "...", "ts": "...", "skill": "...",
      "snippet": "...", "transcript": "...", "response": "...",
-     "status": "new"}
-    {"op": "update", "id": "...", "ts": "...", "status": "done",
-     "starred": true}          # only the fields being changed
+     "lane": "library", "read": false}
+    {"op": "update", "id": "...", "ts": "...", "lane": "triage",
+     "read": true}             # only the fields being changed
     {"op": "delete", "id": "...", "ts": "..."}
+
+Two fields, not one. `lane` says where the item sits in the machine;
+`read` says whether the user has looked at it. The pre-lane `status`
+field answered both questions at once, which is why an inbox full of
+finished, durable skill output was indistinguishable from a backlog of
+things waiting on someone. Nothing derives urgency from `read`; only
+`lane` does.
 
 Reads fold the journal into current state. Single writer by design: the
 menu app POSTs to the server's /inbox/add, only the server process
@@ -40,9 +47,61 @@ logger = logging.getLogger(__name__)
 # up LLM output (e.g. edit flashcards before export). `exported` holds
 # the ISO timestamp of the Anki export that included the item ("" /
 # absent = never exported).
-_MUTABLE_FIELDS = ("status", "starred", "note", "response", "exported")
+_MUTABLE_FIELDS = (
+    "status", "lane", "read", "starred", "note", "response", "exported",
+)
 
-VALID_STATUSES = ("new", "done", "archived")
+# Where an item sits in the machine. The vocabulary is deliberately
+# complete rather than grown as features land: ops carrying a lane are
+# permanent in an append-only journal, so adding a value later is cheap
+# but *renaming* one means migrating history.
+#
+#   library  durable skill output. Terminal, unbounded, searchable. The
+#            default, and today the only lane anything writes.
+#   triage   an open decision belonging to the user. Bounded and counted
+#            — this is the depth admission control keys on.
+#   running  a run is in flight; carries an owner and a deadline.
+#   review   a run produced something and a veto window is open.
+#   done / failed
+#            terminal outcomes of a decision or a run.
+#   lapsed   aged out of `triage` without being acted on. Recorded, not
+#            deleted: the lapse rate per workflow is the signal that a
+#            workflow proposes work nobody wants.
+VALID_LANES = (
+    "library", "triage", "running", "review", "done", "failed", "lapsed",
+)
+
+# Pre-lane items carry only `status`. Everything the old inbox held was
+# durable skill output, so every legacy status maps to `library`; the
+# seen/unseen half of what `status` meant becomes `read`.
+#
+# Derived on read rather than migrated with update ops. No transition
+# ever happened — these items were always library items and the store
+# lacked a word for it — so writing one would record an event that did
+# not occur in a journal whose whole value is that it did not.
+VALID_STATUSES = ("new", "done", "archived")  # legacy: still read, no longer written
+_LEGACY_STATUS_LANE: dict[str, tuple[str, bool]] = {
+    "new": ("library", False),
+    "done": ("library", True),
+    "archived": ("library", True),
+}
+
+
+def _with_lane(item: dict[str, Any]) -> dict[str, Any]:
+    """Supply `lane`/`read` for items written before they existed.
+
+    Explicit values always win — this only fills what is absent, so an
+    item deliberately marked unread stays unread even though its legacy
+    `status` says "done".
+    """
+    if "lane" in item and "read" in item:
+        return item
+    lane, read = _LEGACY_STATUS_LANE.get(
+        str(item.get("status", "")), ("library", False)
+    )
+    item.setdefault("lane", lane)
+    item.setdefault("read", read)
+    return item
 
 
 def _now_iso() -> str:
@@ -70,8 +129,16 @@ class InboxStore:
         transcript: str,
         response: str,
         uid: int | None = None,
+        lane: str = "library",
     ) -> dict[str, Any]:
-        """Append a new item and return it (with generated id)."""
+        """Append a new item and return it (with generated id).
+
+        `lane` defaults to `library` because that is what a skill sink
+        produces: a durable result, terminal on arrival. Callers that
+        enqueue a decision pass `triage` explicitly.
+        """
+        if lane not in VALID_LANES:
+            raise ValueError(f"unknown lane: {lane!r} (expected one of {VALID_LANES})")
         item = {
             "op": "add",
             "id": uuid.uuid4().hex[:12],
@@ -80,7 +147,8 @@ class InboxStore:
             "snippet": snippet,
             "transcript": transcript,
             "response": response,
-            "status": "new",
+            "lane": lane,
+            "read": False,
             "starred": False,
         }
         if uid is not None:
@@ -93,6 +161,10 @@ class InboxStore:
         or no valid change was supplied."""
         fields = {k: v for k, v in changes.items() if k in _MUTABLE_FIELDS}
         if "status" in fields and fields["status"] not in VALID_STATUSES:
+            return False
+        if "lane" in fields and fields["lane"] not in VALID_LANES:
+            return False
+        if "read" in fields and not isinstance(fields["read"], bool):
             return False
         if not fields or item_id not in {i["id"] for i in self.items()}:
             return False
@@ -156,4 +228,8 @@ class InboxStore:
                 )
             elif op == "delete":
                 folded.pop(item_id, None)
-        return sorted(folded.values(), key=lambda i: i.get("ts", ""), reverse=True)
+        return sorted(
+            (_with_lane(i) for i in folded.values()),
+            key=lambda i: i.get("ts", ""),
+            reverse=True,
+        )
