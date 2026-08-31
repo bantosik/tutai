@@ -499,8 +499,9 @@ Cloud routing in `/llm`:
   `model_id` (defaults to `config.models.llm_haiku_model`).
 - API key resolution: `LOCALAI_ANTHROPIC_KEY` env → `ANTHROPIC_API_KEY` env
   → `models.anthropic_api_key` config. LaunchAgent doesn't see shell rc, so
-  for production set the env var in the server plist `EnvironmentVariables`
-  block.
+  in production the env var is set by [`run-localai.sh`](../run-localai.sh),
+  which reads the key from the macOS Keychain and execs the server (see
+  CLAUDE.md > Server launcher).
 - Per-call telemetry: server logs `[anthropic] call model=... 0.620s
   in_tok=423 out_tok=87 stop=end_turn key_src=env-anthropic` to
   `/tmp/localai-server.err.log` so you can audit cost without a separate

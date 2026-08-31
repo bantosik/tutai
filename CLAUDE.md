@@ -32,6 +32,44 @@ deck and the `/registers` web console. See
 [`docs/registers.md`](docs/registers.md) and
 [`clients/streamdeck/README.md`](clients/streamdeck/README.md).
 
+## Server launcher — `run-localai.sh`
+
+`com.localai.server`'s plist execs [`run-localai.sh`](run-localai.sh)
+rather than the server binary directly. The script's only job is to pull
+`ANTHROPIC_API_KEY` out of the macOS Keychain and `exec` the server with
+it in the environment:
+
+```bash
+ANTHROPIC_API_KEY="$(security find-generic-password -a "$(id -un)" -s ANTHROPIC_API_KEY -w)"
+```
+
+The key used to live inline in the plist, which is world-readable at
+`0644` — a live API key in a file any process on the machine can read.
+launchd sees neither shell rc nor `config.yaml`, so an env var it sets
+itself was the only other option.
+
+Two things that will bite:
+
+- **The script must be executable.** launchd execs it directly, and
+  `KeepAlive true` turns a failed exec into a respawn loop rather than a
+  visible error.
+- **`launchctl kickstart -k` does not reload an edited plist.** launchd
+  caches the loaded copy, so editing the file changes nothing until you
+  `bootout` and `bootstrap` it. A bootstrap immediately after a bootout
+  can lose a race and fail with `Input/output error`; just run it again.
+
+```bash
+launchctl bootout gui/$(id -u)/com.localai.server
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.localai.server.plist
+```
+
+Verify with `make doctor`, and confirm the key really comes from the
+Keychain by checking that the loaded job carries no key of its own:
+
+```bash
+launchctl print gui/$(id -u)/com.localai.server | grep -c ANTHROPIC_API_KEY
+```
+
 ## Install / uninstall
 
 ```bash

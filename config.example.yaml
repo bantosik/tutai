@@ -72,9 +72,11 @@ models:
   # Anthropic's Messages API instead of the local oMLX/llama-server. Cost
   # is per-token (see Anthropic pricing); local skills stay free.
   # Key resolution order: LOCALAI_ANTHROPIC_KEY env > ANTHROPIC_API_KEY env
-  # > anthropic_api_key field below. For LaunchAgent (production), inject
-  # via the EnvironmentVariables block in the server plist — neither shell
-  # rc nor this file is visible to launchd by default.
+  # > anthropic_api_key field below. In production the env var is set by
+  # run-localai.sh, which reads the key from the macOS Keychain and execs
+  # the server — neither shell rc nor this file is visible to launchd, and
+  # a plist is world-readable at 0644, which is not where a live API key
+  # belongs.
   # anthropic_api_key: ""
   # llm_haiku_model: "claude-haiku-4-5"
 
