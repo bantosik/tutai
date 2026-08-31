@@ -1,0 +1,398 @@
+### LocalAI server — IntelliJ HTTP Client scratch file
+###
+### Talks to the FastAPI server (com.localai.server) on 127.0.0.1:8765.
+### See src/localai/server.py for the source of truth and CLAUDE.md for
+### how to (re)start the server after a code change.
+###
+### Select the "local" environment (top-right dropdown, or the env
+### selector gutter icon) — {{host}} comes from http-client.env.json.
+### Requests that upload a file point at ./fixtures/*, generated fixtures
+### with no real speech/screenshot content, good enough to smoke-test the
+### multipart plumbing; swap in a real recording/screenshot for anything
+### that needs a meaningful transcription/OCR result.
+
+
+### Health — models loaded, config snapshot
+GET {{host}}/health
+
+
+### Config snapshot (model ids, backend settings)
+GET {{host}}/models
+
+
+### Transcribe an audio clip (multipart). `language`/`model`/`backend` are
+### optional per-request overrides — omit to use the server's configured
+### defaults (see config.yaml `models.whisper_*`).
+POST {{host}}/transcribe
+Content-Type: multipart/form-data; boundary=WebAppBoundary
+
+--WebAppBoundary
+Content-Disposition: form-data; name="audio"; filename="other-command.wav"
+Content-Type: audio/wav
+
+< ./fixtures/other-command.wav
+--WebAppBoundary
+Content-Disposition: form-data; name="language"
+
+pl
+--WebAppBoundary--
+
+
+### OCR a screenshot (multipart). `languages` is a CSV of language hints;
+### `fast` trades accuracy for latency.
+POST {{host}}/ocr
+Content-Type: multipart/form-data; boundary=WebAppBoundary
+
+--WebAppBoundary
+Content-Disposition: form-data; name="image"; filename="sample-screenshot.png"
+Content-Type: image/png
+
+< ./fixtures/sample-screenshot.png
+--WebAppBoundary
+Content-Disposition: form-data; name="languages"
+
+pl,en
+--WebAppBoundary
+Content-Disposition: form-data; name="fast"
+
+false
+--WebAppBoundary--
+
+
+### LLM completion — default backend (whatever `models.llm_remote_model`
+### points at, e.g. Qwen2.5-32B on oMLX).
+POST {{host}}/llm
+Content-Type: application/json
+
+{
+  "prompt": "Streszcz w 3 punktach:\n\nZebranie zespołu przełożone na czwartek 14:00. Trzeba zamknąć sprint przed przełożeniem, inaczej demo się nie odbędzie. Kuba bierze urlop od poniedziałku.",
+  "max_tokens": 300,
+  "temperature": 0.0
+}
+
+
+### LLM completion — small model override (same one `translate`/`ask`
+### skills use via `backend: gemma`), matches SIMPLE-intent latency budget.
+POST {{host}}/llm
+Content-Type: application/json
+
+{
+  "prompt": "Przetłumacz na angielski:\n\nCzy możemy przełożyć jutrzejsze spotkanie na piątek?",
+  "max_tokens": 200,
+  "temperature": 0.0,
+  "model": "gemma-4-e4b-it-4bit"
+}
+
+
+### LLM completion — cloud route (Anthropic Messages API), as used by
+### skills with `backend: haiku` (e.g. `ask`, `name-concept`). Requires
+### ANTHROPIC_API_KEY / LOCALAI_ANTHROPIC_KEY set on the server process.
+POST {{host}}/llm
+Content-Type: application/json
+
+{
+  "prompt": "Ile to jest 15% z 230?",
+  "max_tokens": 100,
+  "temperature": 0.0,
+  "backend": "haiku"
+}
+
+
+### Intent classification (full 32B path) — complex intent needing date
+### math + recipient/content extraction, the kind /intent_fast falls
+### through on.
+POST {{host}}/intent
+Content-Type: application/json
+
+{
+  "text": "przypomnij mi jutro o dziewiątej rano żeby zadzwonić do dentysty"
+}
+
+
+### Intent classification — simple intent (handled entirely by the small
+### model in /intent_fast, included here to exercise the fallback path too).
+POST {{host}}/intent
+Content-Type: application/json
+
+{
+  "text": "otwórz kalendarz"
+}
+
+
+### Intent classification, two-stage fast path (gemma + structured output).
+### Falls through to /intent server-side for non-SIMPLE intents.
+POST {{host}}/intent_fast
+Content-Type: application/json
+
+{
+  "text": "jaka jest pogoda w Krakowie"
+}
+
+
+### Text to speech — returns audio/wav bytes.
+POST {{host}}/tts
+Content-Type: application/json
+
+{
+  "text": "Zebranie przełożone na czwartek czternasta."
+}
+
+
+### ─── Skills ──────────────────────────────────────────────────────────
+
+### List the loaded skill registry (built-ins + user overrides).
+GET {{host}}/skills
+
+
+### Classify a voice command into a skill name (or "none" to fall through
+### to the legacy intent pipeline). Matches the `en-flashcard` trigger.
+POST {{host}}/skills/classify
+Content-Type: application/json
+
+{
+  "text": "zrób fiszkę z tego"
+}
+
+
+### Run a `kind: llm` skill directly (Stream Deck "Run skill" key
+### equivalent). `en-flashcard` reads {selection}/{clipboard} itself —
+### whatever is currently selected/copied on the machine running the
+### server becomes the snippet; `transcript` only fills the skill's
+### {transcript} placeholder (its "parameters").
+POST {{host}}/skills/run
+Content-Type: application/json
+
+{
+  "name": "en-flashcard",
+  "transcript": ""
+}
+
+
+### Run a skill that reads {clipboard} and writes back to it —
+### `fix-grammar` corrects whatever text is currently on the clipboard.
+POST {{host}}/skills/run
+Content-Type: application/json
+
+{
+  "name": "fix-grammar",
+  "transcript": ""
+}
+
+
+### ─── Inbox — background-skill result queue ──────────────────────────
+
+### List inbox items (flashcards, explanations, fact-checks, …).
+GET {{host}}/inbox/items
+
+
+### Add an item directly (server normally does this itself from
+### /skills/run; useful for seeding the UI while developing it).
+POST {{host}}/inbox/add
+Content-Type: application/json
+
+{
+  "skill": "en-flashcard",
+  "snippet": "the elephant in the room",
+  "transcript": "",
+  "response": "[{\"front\": \"the elephant in the room\", \"back\": \"oczywisty problem, o którym nikt nie chce mówić\", \"example\": \"Nobody wanted to talk about the elephant in the room.\"}]"
+}
+
+
+### Star an item and attach a note. Replace `id` with one from
+### GET /inbox/items.
+POST {{host}}/inbox/update
+Content-Type: application/json
+
+{
+  "id": "REPLACE_WITH_ITEM_ID",
+  "starred": true,
+  "note": "dobre na jutrzejszą powtórkę"
+}
+
+
+### Mark a batch as exported (what the "Export Anki TSV" button does
+### after a successful download).
+POST {{host}}/inbox/mark-exported
+Content-Type: application/json
+
+{
+  "ids": ["REPLACE_WITH_ITEM_ID"]
+}
+
+
+### Delete an inbox item.
+POST {{host}}/inbox/delete
+Content-Type: application/json
+
+{
+  "id": "REPLACE_WITH_ITEM_ID"
+}
+
+
+### ─── Registers — prompt/text register machine (docs/registers.md) ────
+
+### Snapshot of the ring, named library, callable skills, clipboard/last
+### previews, and composer state — what the /registers web console polls.
+GET {{host}}/registers/state
+
+
+### Typed console line → parse + execute. Copies the clipboard into r1
+### (see docs/registers.md "Example sessions").
+POST {{host}}/registers/exec
+Content-Type: application/json
+
+{
+  "command": "rejestr jeden ze schowka"
+}
+
+
+### Apply a saved/skill prompt to a register's data (calls /llm under the
+### hood) — "apply fix grammar to register 1".
+POST {{host}}/registers/exec
+Content-Type: application/json
+
+{
+  "command": "zastosuj popraw gramatykę do rejestru 1"
+}
+
+
+### Save register 0 into the named library as a reusable prompt.
+POST {{host}}/registers/exec
+Content-Type: application/json
+
+{
+  "command": "zapisz rejestr 0 jako mój styl"
+}
+
+
+### Composer, one press at a time — same "MOV then r-slot" sequence a
+### Stream Deck key sends. First press starts a MOV from the clipboard...
+POST {{host}}/registers/press
+Content-Type: application/json
+
+{
+  "token": "MOV"
+}
+
+
+### ...second press picks the clipboard as the source...
+POST {{host}}/registers/press
+Content-Type: application/json
+
+{
+  "token": "%clip"
+}
+
+
+### ...third press picks the destination register and completes + runs
+### the command (`completed: true`, `exec` holds the /registers/exec result).
+POST {{host}}/registers/press
+Content-Type: application/json
+
+{
+  "token": "r1"
+}
+
+
+### Single-press shortcut: pressing a non-empty register with nothing
+### composing copies it straight to the clipboard (`OUT r1`).
+POST {{host}}/registers/press
+Content-Type: application/json
+
+{
+  "token": "r1"
+}
+
+
+### STO sequence — save register 2 into the named library. STO needs a
+### typed name, so it never auto-completes: opcode, then source register...
+POST {{host}}/registers/press
+Content-Type: application/json
+
+{
+  "token": "STO"
+}
+
+
+### ...pick the source register...
+POST {{host}}/registers/press
+Content-Type: application/json
+
+{
+  "token": "r2"
+}
+
+
+### ...then GO with the name bundled in (webapp's inline text box sends
+### `name` + `token: "GO"` together; a Stream Deck key would need the
+### name typed in its settings first). Completes as `STO r2, @daily-standup`.
+POST {{host}}/registers/press
+Content-Type: application/json
+
+{
+  "token": "GO",
+  "name": "daily-standup"
+}
+
+
+### ─── Annotator — /annotate UI backend ────────────────────────────────
+
+### Last 100 logged utterances (newest first).
+GET {{host}}/annotate/events?limit=100
+
+
+### Per-skill activation / trigger-miss / confusion stats, last 7 days.
+GET {{host}}/annotate/stats?days=7
+
+
+### Mark a logged utterance as correctly classified. Replace `uid` with
+### one from GET /annotate/events.
+POST {{host}}/annotate/save
+Content-Type: application/json
+
+{
+  "uid": 1,
+  "correct": true
+}
+
+
+### Correct a misclassified utterance — the "✗ Fix…" form.
+POST {{host}}/annotate/save
+Content-Type: application/json
+
+{
+  "uid": 2,
+  "correct": false,
+  "transcript": "otwórz kalendarz",
+  "intent": "calendar",
+  "expected_skill": null,
+  "params": {},
+  "note": "should have been open_app, not calendar"
+}
+
+
+### "Test what would happen" — runs the real dispatcher for an intent.
+### open_app is harmless; message/email/calendar/reminder/note actually
+### create things, hence the confirm() in the UI before calling this.
+POST {{host}}/annotate/dispatch
+Content-Type: application/json
+
+{
+  "intent": "open_app",
+  "params": {
+    "app_name": "Kalendarz"
+  }
+}
+
+
+### Export every annotated utterance as JSONL training pairs.
+GET {{host}}/annotate/export
+
+
+### Hard-delete every event/annotation/audio file for a uid. Irreversible.
+# POST {{host}}/annotate/delete
+# Content-Type: application/json
+#
+# {
+#   "uid": 1
+# }
