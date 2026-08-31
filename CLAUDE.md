@@ -326,6 +326,27 @@ spanning two years all carry the day they happened to sync — `vmtranscribe`
 documents this and sorts by filename for the same reason. Getting this
 wrong produced one "class" of 19 memos before it was caught.
 
+**Placeholders** in a workflow body: `{date}` and `{memos}`, substituted
+by `render_prompt`. An unknown one is left visible rather than expanded to
+empty — a prompt that still says `{teacher}` is debuggable, one that
+silently says nothing is not. `{date}` was missing once and the model,
+left to infer a format, produced `13.10.2023` for twelve notes and
+`2024-01-24` for two.
+
+**`reject:`** in a workflow's dispatch is negative space on the generated
+output: a list of regexes that must not match. Enumerating what must not
+appear is far cheaper than specifying what must, and it is mechanically
+checkable. `class-note` rejects Cyrillic, because Qwen drifts out of
+Polish about once in fourteen long generations and a note nobody reads
+for a month is exactly where that goes unnoticed. A trip retries once —
+the failure is stochastic, so the same prompt usually clears it — then
+logs `rejected` and leaves the items unprocessed for a later pass rather
+than writing a note it just judged bad.
+
+**`--redo`** reruns over items already marked `done`, overwriting their
+notes. That is how a changed prompt reaches history: `lane` is the record
+of what has been processed, so nothing else needs tracking.
+
 ### Writing into a vault
 
 [`vault.py`](src/localai/vault.py). The rule is narrower than "refuse on a

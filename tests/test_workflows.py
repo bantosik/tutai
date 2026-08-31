@@ -108,3 +108,49 @@ def test_a_wrapping_markdown_fence_is_unwrapped() -> None:
 def test_a_fence_inside_the_note_is_left_alone() -> None:
     note = "# Zajęcia\n\n```\nkod\n```\n\nwięcej"
     assert _strip_fence(note) == note
+
+
+# ── prompt rendering ─────────────────────────────────────────────────────
+
+def test_every_placeholder_the_body_uses_is_substituted() -> None:
+    # {date} was missing once, so the model was left to invent a date
+    # format from the transcript — and invented two across 14 notes.
+    from localai.workflows import render_prompt
+
+    body = "Title: # Zajęcia {date}\n\n{memos}\n"
+    out = render_prompt(body, date="2023-10-13",
+                        memos=render_memos([memo("20231013 182148-A.m4a", "hello")]))
+    assert "{date}" not in out and "{memos}" not in out
+    assert "2023-10-13" in out and "hello" in out
+
+
+def test_an_unknown_placeholder_is_left_alone() -> None:
+    # Leaving it visible beats expanding it to empty: a prompt that says
+    # {teacher} is debuggable, one that silently says nothing is not.
+    from localai.workflows import render_prompt
+    assert render_prompt("{teacher}", date="d", memos="m") == "{teacher}"
+
+
+# ── negative-space check on generated notes ──────────────────────────────
+
+def test_cyrillic_trips_the_reject_pattern() -> None:
+    from localai.workflows import rejected_by
+    note = "# Zajęcia\n\n- Pamiętać o ruchu z bioder.\n- Один из партнеров.\n"
+    assert rejected_by(note, ["[Ѐ-ӿ]"]) == "[Ѐ-ӿ]"
+
+
+def test_a_clean_polish_note_passes() -> None:
+    from localai.workflows import rejected_by
+    note = "# Zajęcia\n\n- Pamiętać o ruchu z bioder. Ćwiczyliśmy ocho.\n"
+    assert rejected_by(note, ["[Ѐ-ӿ]"]) is None
+
+
+def test_no_patterns_means_no_check() -> None:
+    from localai.workflows import rejected_by
+    assert rejected_by("anything at all", []) is None
+
+
+def test_a_malformed_pattern_is_reported_not_silently_skipped() -> None:
+    # A check that quietly stopped checking is worse than no check.
+    from localai.workflows import rejected_by
+    assert rejected_by("text", ["[unclosed"]) is None  # reported via log, not a match

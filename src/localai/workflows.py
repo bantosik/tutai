@@ -220,6 +220,20 @@ def render_memos(group: list[dict[str, Any]]) -> str:
     return "\n\n".join(parts)
 
 
+def render_prompt(body: str, *, date: str, memos: str) -> str:
+    """Substitute every placeholder a workflow body may use.
+
+    `{date}` was missing once and the model, left to infer a format from
+    the transcript, produced `13.10.2023` for twelve notes and
+    `2024-01-24` for two. An unknown placeholder is left visible rather
+    than expanded to empty: a prompt that still says `{teacher}` is
+    debuggable, one that silently says nothing is not.
+    """
+    for key, value in (("date", date), ("memos", memos)):
+        body = body.replace("{" + key + "}", value)
+    return body
+
+
 # ── running one workflow ─────────────────────────────────────────────────
 
 def _llm(config: AppConfig, skill: Skill, prompt: str) -> str:
@@ -241,6 +255,28 @@ def _llm(config: AppConfig, skill: Skill, prompt: str) -> str:
         return r.json()["choices"][0]["message"]["content"].strip()
 
 
+def rejected_by(content: str, patterns: list[str]) -> str | None:
+    """The first `reject` pattern the generated note trips, if any.
+
+    Negative space is the cheap oracle here: enumerating what must not
+    appear is far easier than specifying what must, and it is mechanically
+    checkable. Qwen drifts language occasionally on long Polish
+    generation — one note in fourteen came back with a sentence in
+    Russian — and a note nobody reads for a month is exactly where that
+    goes unnoticed.
+
+    A malformed pattern is reported rather than silently matching
+    nothing: a check that quietly stopped checking is worse than no check.
+    """
+    for pattern in patterns:
+        try:
+            if re.search(pattern, content):
+                return pattern
+        except re.error as exc:
+            log("warn", "bad_reject_pattern", pattern=pattern, error=str(exc))
+    return None
+
+
 def _strip_fence(text: str) -> str:
     """Models like to wrap markdown in a markdown fence. Unwrap one whole
     fence; leave anything else alone."""
@@ -249,11 +285,15 @@ def _strip_fence(text: str) -> str:
 
 
 def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
-                 skill: Skill, *, dry_run: bool, limit: int) -> int:
+                 skill: Skill, *, dry_run: bool, limit: int,
+                 redo: bool = False) -> int:
     """Run one vault workflow over that vault's un-processed items."""
+    # `lane` is the record of what has been processed: library = not yet,
+    # done = a workflow consumed it. `redo` reruns over what was already
+    # done, which is how a changed prompt gets applied to history.
+    want = "done" if redo else "library"
     items = [i for i in store.items()
-             if i.get("vault") == vault.name and i.get("lane") == "library"
-             and not (i.get("meta") or {}).get("workflow")]
+             if i.get("vault") == vault.name and i.get("lane") == want]
     groups = group_by_session(items)
     if len(groups) > limit:
         log("info", "backlog_capped", deferred=len(groups) - limit)
@@ -280,22 +320,33 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
                 n += 1
             rel = f"{stem}-{n}{dot}{ext}"
         used.add(rel)
-        prompt = skill.body.replace("{memos}", render_memos(group))
+        prompt = render_prompt(skill.body, date=date, memos=render_memos(group))
         if dry_run:
             log("info", "would_write", path=rel, memos=len(group), date=date)
             continue
+        reject = [str(p) for p in (skill.dispatch.get("reject") or [])]
         content = _strip_fence(_llm(config, skill, prompt))
+        tripped = rejected_by(content, reject)
+        if tripped:
+            # One retry: the failure is stochastic, so the same prompt
+            # usually clears it. Two would be a loop pretending to be a fix.
+            log("warn", "rejected_retrying", path=rel, pattern=tripped)
+            content = _strip_fence(_llm(config, skill, prompt))
+            tripped = rejected_by(content, reject)
+        if tripped:
+            log("warn", "rejected", path=rel, pattern=tripped,
+                detail="not written; the items stay unprocessed for a later pass")
+            continue
         try:
             res = write_note(
                 vault_root=vault.resolved_path, rel_path=rel, content=content + "\n",
                 message=f"localai/{skill.name}: {date} ({len(group)} memos)",
+                overwrite=redo,
             )
         except VaultWriteError as exc:
             log("warn", "skipped", path=rel, error=str(exc))
             continue
         for item in group:
-            meta = dict(item.get("meta") or {})
-            meta["workflow"] = skill.name
             store.update(item["id"], lane="done")
         log("info", "wrote", path=rel, memos=len(group),
             committed=res.committed, sha=(res.sha or "")[:12],
@@ -311,6 +362,9 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=25,
                     help="cap per pass; the remainder is logged, not dropped")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--redo", action="store_true",
+                    help="rerun over items already processed, overwriting the "
+                         "notes — how a changed prompt reaches history")
     args = ap.parse_args()
 
     config = load_config()
@@ -332,8 +386,8 @@ def main() -> int:
         if not skill.is_workflow:
             log("error", "not_a_workflow", skill=args.command, vault=vault.name)
             return 2
-        ran += run_workflow(config, store, vault, skill,
-                            dry_run=args.dry_run, limit=args.limit)
+        ran += run_workflow(config, store, vault, skill, dry_run=args.dry_run,
+                            limit=args.limit, redo=args.redo)
     if ran == 0:
         log("info", "nothing_to_do", command=args.command)
     return 0
