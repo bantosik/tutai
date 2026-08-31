@@ -19,6 +19,12 @@ not a classifier failure; it is the corpus telling you a vault is
 missing, and a routing eval that cannot express that would launder the
 finding away.
 
+Vaults come from `config.yaml` (`AppConfig.vaults`) — the same registry
+production routes against, so the eval cannot pass by measuring a list
+nobody uses. A vault with no description is skipped rather than offered
+as a bare label: an undescribed option is not a classification choice,
+it is a way for the model to stop classifying (see docs/routing-eval.md).
+
 Ground truth is scripts/route_eval_labels.json. The transcripts
 themselves stay in ~/VoiceMemoTranscripts and out of this repo: they are
 personal recordings, and an eval on your voice and your corpus does not
@@ -79,9 +85,27 @@ the correct answer far more often than not — do not stretch a memo to fit
 a vault it only loosely resembles."""
 
 
+def load_vaults() -> dict[str, str]:
+    """Configured vaults that can actually be routed into: present on disk
+    and carrying a description. Both conditions are checked rather than
+    assumed — a path that has moved and a vault nobody has described are
+    the two ways this list silently goes wrong."""
+    out: dict[str, str] = {}
+    for vault in load_config().vaults:
+        if not vault.exists():
+            print(f"skip vault {vault.name}: {vault.resolved_path} not found", file=sys.stderr)
+            continue
+        desc = vault.describe()
+        if not desc:
+            print(f"skip vault {vault.name}: no description", file=sys.stderr)
+            continue
+        out[vault.name] = desc
+    return out
+
+
 def load_cases() -> tuple[dict[str, str], list[dict[str, Any]]]:
     spec = json.loads(LABELS.read_text(encoding="utf-8"))
-    vaults = spec["vaults"]
+    vaults = load_vaults()
     cases = []
     for case in spec["cases"]:
         path = TRANSCRIPTS / f"{case['file']}.json"

@@ -247,6 +247,33 @@ Two surfaces, deliberately not three:
   number. Polls every 30s on a worker thread — `rumps.Timer` fires on the
   main thread and a dead server must not freeze the menu.
 
+## Vaults
+
+Routing destinations and write targets, listed in `config.yaml` under
+`vaults:` and modelled by `config.VaultConfig`. Two rules, both there to
+stop the registry from lying:
+
+- **Whether a vault is safe to write to is asked, never declared.**
+  `is_git()` shells out to `git rev-parse`; there is no config field for
+  it. A vault that gains git upgrades with no config edit, and config
+  cannot claim history a directory does not have. This is what decides
+  whether a write needs a human gate or only an undo affordance.
+- **The description belongs to the vault.** `describe()` prefers
+  `<vault>/.localai/vault.md` over the config field, so what-belongs-here
+  travels with the vault and stays in step with the conventions it
+  actually follows. The config field is the fallback for a vault that has
+  not written one.
+
+An undescribed vault returns an empty description, which a router must
+treat as "cannot route here" rather than "routes anything". An empty
+`vaults:` list is valid and means there is nowhere to route — the honest
+state for a fresh install, and one a router has to be able to express.
+
+Descriptions are load-bearing, not documentation:
+[`docs/routing-eval.md`](docs/routing-eval.md) records a model given
+undescribed options answering `"AI and technology"` for tango practice
+notes. Bare labels are not a classification prompt.
+
 ## Ingest — `localai-ingest`
 
 Takes finished voice-memo transcripts from `~/VoiceMemoTranscripts` into

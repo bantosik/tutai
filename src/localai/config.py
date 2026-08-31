@@ -122,12 +122,82 @@ class FeedbackConfig:
 
 
 @dataclass
+class VaultConfig:
+    """One notes vault the system can route memos into and write to.
+
+    Config carries the name and the path, and nothing else that could go
+    stale.
+
+    The **description** — what belongs here, which is what a router
+    matches a memo against — is preferably owned by the vault itself in
+    `.localai/vault.md`, so it travels with the vault and cannot drift
+    from the conventions the vault actually follows. The `description`
+    field here is a fallback for a vault that has not written one yet.
+
+    Whether writes are safe is **never** read from config: `is_git()`
+    shells out and asks. A vault that gains git upgrades with no config
+    edit, and a config cannot claim git for a directory that has none.
+    That matters because git-or-not is what decides whether a write needs
+    a human gate or only an undo affordance.
+    """
+
+    name: str
+    path: str
+    description: str = ""
+
+    @property
+    def resolved_path(self) -> Path:
+        return Path(self.path).expanduser()
+
+    def exists(self) -> bool:
+        return self.resolved_path.is_dir()
+
+    def is_git(self) -> bool:
+        """True when the path is inside a git work tree.
+
+        Asked, not configured, and asked of git rather than of the
+        filesystem: `.git` can be a file (worktrees, submodules) and its
+        presence is not the same question as "can I commit here".
+        """
+        import subprocess
+
+        if not self.exists():
+            return False
+        try:
+            cp = subprocess.run(
+                ["git", "-C", str(self.resolved_path), "rev-parse", "--is-inside-work-tree"],
+                capture_output=True, text=True, timeout=5.0, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return cp.returncode == 0 and cp.stdout.strip() == "true"
+
+    def describe(self, max_chars: int = 1200) -> str:
+        """What belongs in this vault. The vault's own `.localai/vault.md`
+        wins over the config field; a vault that has not written one falls
+        back to config, and one with neither returns an empty string —
+        which a router should treat as "cannot route here", not as "routes
+        anything"."""
+        own = self.resolved_path / ".localai" / "vault.md"
+        try:
+            text = own.read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        return (text or self.description.strip())[:max_chars]
+
+
+@dataclass
 class AppConfig:
     models: ModelConfig = field(default_factory=ModelConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     wake: WakeConfig = field(default_factory=WakeConfig)
     data_logging: DataLoggingConfig = field(default_factory=DataLoggingConfig)
     feedback: FeedbackConfig = field(default_factory=FeedbackConfig)
+    # Notes vaults available as routing destinations and write targets.
+    # Empty is a valid state and means "nothing to route into" — the
+    # honest answer for a fresh install, and one a router must be able to
+    # express rather than being forced to pick a wrong home.
+    vaults: list[VaultConfig] = field(default_factory=list)
     models_dir: str = "~/.local/share/localai/models"
     system_prompt: str = "You are a helpful assistant. Be concise."
 
@@ -149,12 +219,14 @@ def _dict_to_config(data: dict) -> AppConfig:
     wake = WakeConfig(**data.get("wake", {}))
     data_logging = DataLoggingConfig(**data.get("data_logging", {}))
     feedback = FeedbackConfig(**data.get("feedback", {}))
+    vaults = [VaultConfig(**v) for v in (data.get("vaults") or [])]
     return AppConfig(
         models=models,
         audio=audio,
         wake=wake,
         data_logging=data_logging,
         feedback=feedback,
+        vaults=vaults,
         models_dir=data.get("models_dir", AppConfig.models_dir),
         system_prompt=data.get("system_prompt", AppConfig.system_prompt),
     )

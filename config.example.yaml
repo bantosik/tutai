@@ -94,6 +94,29 @@ audio:
   silence_duration: 1.5           # Seconds of silence to auto-stop recording
   max_duration: 30.0              # Max recording length in seconds
 
+# Notes vaults — routing destinations and write targets. Two fields
+# matter: `name` and `path`. Whether a vault is safe to write to without
+# a human gate is asked of git at run time (`git rev-parse`), never
+# declared here, so a vault that gains git upgrades with no config edit
+# and this file cannot claim history a directory does not have.
+#
+# `description` is what a router matches a memo against. It is a fallback:
+# a vault that writes its own `.localai/vault.md` owns its description
+# instead, which keeps it travelling with the vault and in step with the
+# conventions the vault actually follows.
+#
+# An empty list is valid and means "nothing to route into" — the honest
+# state for a fresh install.
+vaults: []
+# vaults:
+#   - name: research
+#     path: ~/research-vault
+#     description: >-
+#         What belongs here, in enough detail that a small model can tell
+#         this vault apart from the others. Bare labels do not work: a
+#         model given undescribed options stops classifying and picks one.
+#         See docs/routing-eval.md.
+
 models_dir: "~/.local/share/localai/models"
 system_prompt: "You are a helpful assistant. Be concise."
 

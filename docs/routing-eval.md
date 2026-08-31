@@ -25,9 +25,16 @@ model and the concurrency design changes shape.
   options: 11/11. Four described options: 5/8. Nine bare labels:
   degenerate — it answered "AI and technology" for every memo including
   tango practice notes. Keep choice sets small and describe every option.
-- **94% of substantive memos have no vault.** 110 distinct memos → 83 pass
-  the gate → 78 route to `none`. That is a finding about the corpus, not
-  about the classifier.
+- **The corpus was the problem, not the classifier.** With two vaults, 78
+  of 83 substantive memos routed to `none` — 94% homeless. Adding
+  `~/tangovault` took that to 67% in one step: 21 memos found a home.
+  Fifty-six still have none, so this is not finished, but the direction is
+  measured rather than guessed.
+
+Vaults come from `config.yaml` (`AppConfig.vaults`), the same registry
+production routes against, so the eval cannot pass by measuring a list
+nobody uses. Whether a vault is safe to write to is asked of git at run
+time and never declared in config.
 
 Harness: [`scripts/bench_route.py`](../scripts/bench_route.py). Labels:
 [`scripts/route_eval_labels.json`](../scripts/route_eval_labels.json).
@@ -95,28 +102,55 @@ Two consequences for anything built on this:
   when it stops working produces confident, well-formed, wrong answers
   rather than errors.
 
-## The corpus does not match the vaults
+## The corpus did not match the vaults
 
-Running the working three-option router over everything:
+Running the router over everything, before and after `~/tangovault`:
 
 ```
-110 distinct memos
- → 83 pass the gate
-    → 78 route to `none`
-    →  4 zettlekasten, 1 humankindintheloop
+two vaults                        three vaults
+110 distinct memos                110 distinct memos
+ → 83 pass the gate                → 83 pass the gate
+    → 78 none        (94%)            → 56 none        (67%)
+    →  4 zettlekasten                 → 21 tango
+    →  1 humankindintheloop           →  4 zettlekasten
+                                      →  2 humankindintheloop
 ```
 
-Five of eighty-three. The router is not the missing piece; the
-destinations are. Reading the labelled sample, the largest single cluster
-is tango and dance practice notes, which neither vault covers.
+Five of eighty-three became twenty-seven of eighty-three by adding one
+vault. The router was never the missing piece; the destinations were. A
+triage loop on the two-vault registry would have answered "no home"
+nineteen times in twenty, and a queue that is almost always empty teaches
+you to stop opening it.
 
-An attempt to measure that distribution across the whole corpus is what
-produced the degenerate nine-way result above, so **the cluster sizes are
-not measured** — only observed in a 25-memo sample. Getting a real number
-needs either a described, small option set validated the same way, or
-labelling by hand.
+Fifty-six memos still have nowhere to go, so the registry is not finished.
+What they are about is **not measured** — the attempt to measure it is the
+degenerate nine-way result above.
 
-The design consequence is larger than a number would be: a triage loop
-built on today's vaults would answer "no home" for roughly nineteen out of
-twenty memos, and a queue that is almost always empty teaches you to stop
-looking at it.
+## A negative result: the vocabulary hint
+
+The memos are spoken in Polish and Whisper mangles the domain vocabulary
+badly — one tango note renders *ciężar nogi wolnej* (the free leg's
+weight) as *księdza Rynowi Wolnej* (a priest's). The vault descriptions
+are in English. An obvious fix is to name the Polish terms in the
+description.
+
+Tried, three ways, on the 25-case set:
+
+| tango description | scored | found of 9 | mis-routed |
+|---|---|---|---|
+| English only | 8/11 | 6 | **0** |
+| + Polish vocabulary | 8/11 | **7** | 2 |
+| + vocabulary + "route here even when words came out wrong" | 8/11 | **7** | 2 |
+
+It recovers the mangled class notes and costs two false homes. The score
+does not move. On 25 cases with 9 positives that difference is one or two
+examples — noise, not signal — and the labels being tuned against are a
+draft nobody has checked.
+
+Reverted to the English-only description, on the rule that precision
+beats recall here: a memo routed to `none` stays in the library and is
+searchable, while a memo routed to the wrong vault is filed somewhere you
+will not look, and every false proposal spends the one resource the whole
+design treats as scarce. Worth re-testing once the labels are corrected
+and the set is larger — the lever is real, the measurement is not yet
+good enough to pull it.
