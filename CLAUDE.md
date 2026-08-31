@@ -262,7 +262,15 @@ stop the registry from lying:
   `<vault>/.localai/vault.md` over the config field, so what-belongs-here
   travels with the vault and stays in step with the conventions it
   actually follows. The config field is the fallback for a vault that has
-  not written one.
+  not written one — and once a vault has, drop it from config rather than
+  keeping a second copy to drift.
+
+`vault.md` splits the same way `SKILL.md` does: a `description:` in YAML
+frontmatter is the classifier-facing text, the body is for whoever writes
+in the vault. Without the split, note-naming conventions end up in the
+routing prompt. A file with no frontmatter falls back to its whole text,
+and broken frontmatter falls back to the body rather than taking routing
+down. `~/tangovault/.localai/vault.md` is the worked example.
 
 An undescribed vault returns an empty description, which a router must
 treat as "cannot route here" rather than "routes anything". An empty

@@ -163,3 +163,47 @@ def test_missing_vault_is_not_git_and_does_not_raise(tmp_path) -> None:
     v = VaultConfig(name="gone", path=str(tmp_path / "nope"))
     assert v.exists() is False
     assert v.is_git() is False
+
+
+def test_frontmatter_description_is_what_a_router_sees(tmp_path) -> None:
+    # The body is for whoever writes in the vault. Without the split,
+    # folder layout and note-naming conventions end up in the routing
+    # prompt, and descriptions are measurably load-bearing.
+    from localai.config import VaultConfig
+    vault = tmp_path / "v"
+    (vault / ".localai").mkdir(parents=True)
+    (vault / ".localai" / "vault.md").write_text(
+        "---\nname: v\ndescription: what belongs here\n---\n\n"
+        "# Conventions\n\nFiles go in class/YYYY-MM-DD.md\n",
+        encoding="utf-8",
+    )
+    assert VaultConfig(name="v", path=str(vault)).describe() == "what belongs here"
+
+
+def test_vault_md_without_frontmatter_falls_back_to_its_body(tmp_path) -> None:
+    from localai.config import VaultConfig
+    vault = tmp_path / "v"
+    (vault / ".localai").mkdir(parents=True)
+    (vault / ".localai" / "vault.md").write_text("just a paragraph", encoding="utf-8")
+    assert VaultConfig(name="v", path=str(vault)).describe() == "just a paragraph"
+
+
+def test_broken_frontmatter_degrades_to_the_body(tmp_path) -> None:
+    # A vault.md someone is mid-edit must not take routing down.
+    from localai.config import VaultConfig
+    vault = tmp_path / "v"
+    (vault / ".localai").mkdir(parents=True)
+    (vault / ".localai" / "vault.md").write_text(
+        "---\ndescription: [unclosed\n---\nbody text\n", encoding="utf-8"
+    )
+    assert "body text" in VaultConfig(name="v", path=str(vault)).describe()
+
+
+def test_frontmatter_without_a_description_falls_back(tmp_path) -> None:
+    from localai.config import VaultConfig
+    vault = tmp_path / "v"
+    (vault / ".localai").mkdir(parents=True)
+    (vault / ".localai" / "vault.md").write_text(
+        "---\nname: v\n---\nbody text\n", encoding="utf-8"
+    )
+    assert "body text" in VaultConfig(name="v", path=str(vault)).describe()

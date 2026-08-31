@@ -121,6 +121,25 @@ class FeedbackConfig:
     sound_error: str = "/System/Library/Sounds/Basso.aiff"
 
 
+def _frontmatter_description(text: str) -> str:
+    """`description` from a YAML frontmatter block, or "" when there is no
+    frontmatter or no such key. Never raises: a vault.md someone is
+    mid-edit must degrade to its body, not take routing down."""
+    if not text.lstrip().startswith("---"):
+        return ""
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return ""
+    try:
+        meta = yaml.safe_load(parts[1]) or {}
+    except yaml.YAMLError:
+        return ""
+    if not isinstance(meta, dict):
+        return ""
+    value = meta.get("description")
+    return value.strip() if isinstance(value, str) else ""
+
+
 @dataclass
 class VaultConfig:
     """One notes vault the system can route memos into and write to.
@@ -173,16 +192,28 @@ class VaultConfig:
         return cp.returncode == 0 and cp.stdout.strip() == "true"
 
     def describe(self, max_chars: int = 1200) -> str:
-        """What belongs in this vault. The vault's own `.localai/vault.md`
-        wins over the config field; a vault that has not written one falls
-        back to config, and one with neither returns an empty string —
-        which a router should treat as "cannot route here", not as "routes
-        anything"."""
+        """What belongs in this vault, as a router should see it.
+
+        The vault's own `.localai/vault.md` wins over the config field; a
+        vault that has not written one falls back to config, and one with
+        neither returns an empty string — which a router should treat as
+        "cannot route here", not as "routes anything".
+
+        Same split SKILL.md uses: a `description:` in YAML frontmatter is
+        the classifier-facing text, and the body is for whoever writes in
+        the vault. Without the split, note-naming conventions and folder
+        layout end up in the routing prompt, where they are noise at best
+        — and descriptions are measurably load-bearing (docs/routing-eval.md).
+        A file with no frontmatter falls back to its whole text, so a
+        one-paragraph vault.md still works.
+        """
         own = self.resolved_path / ".localai" / "vault.md"
         try:
             text = own.read_text(encoding="utf-8").strip()
         except OSError:
             text = ""
+        if text:
+            text = _frontmatter_description(text) or text
         return (text or self.description.strip())[:max_chars]
 
 
