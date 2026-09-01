@@ -312,3 +312,68 @@ def test_items_with_no_derivation_read_as_an_empty_list(tmp_path: Path) -> None:
     store = _store(tmp_path)
     _add(store)
     assert store.items()[0]["derived_from"] == []
+
+
+# ── proposals: offers, never actions ─────────────────────────────────────
+
+def test_a_proposal_records_that_a_workflow_applies(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    assert store.record_proposal(item_id, workflow="class-note", proposed=True,
+                                 vault="tango", version="a1b2c3d4")
+    rec = store.items()[0]["proposals"]["class-note"]
+    assert rec["proposed"] is True
+    assert rec["vault"] == "tango"
+    assert rec["version"] == "a1b2c3d4"
+
+
+def test_a_declined_proposal_is_recorded_too(tmp_path: Path) -> None:
+    # Without it every pass re-asks every question it has already answered.
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    store.record_proposal(item_id, workflow="class-note", proposed=False,
+                          version="v1")
+    rec = store.items()[0]["proposals"]["class-note"]
+    assert rec["proposed"] is False
+    assert rec["version"] == "v1"
+
+
+def test_a_proposal_runs_nothing_and_moves_nothing(tmp_path: Path) -> None:
+    # An offer, not an action. Nothing happens because a proposal exists.
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    store.record_proposal(item_id, workflow="class-note", proposed=True)
+    item = store.items()[0]
+    assert item["lane"] == "library"
+    assert item["stages"] == {}
+
+
+def test_proposals_from_several_workflows_coexist(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    store.record_proposal(item_id, workflow="class-note", proposed=True)
+    store.record_proposal(item_id, workflow="save-quote", proposed=False)
+    props = store.items()[0]["proposals"]
+    assert props["class-note"]["proposed"] is True
+    assert props["save-quote"]["proposed"] is False
+
+
+def test_re_proposing_replaces_the_answer(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    store.record_proposal(item_id, workflow="class-note", proposed=False, version="v1")
+    store.record_proposal(item_id, workflow="class-note", proposed=True, version="v2")
+    rec = store.items()[0]["proposals"]["class-note"]
+    assert rec["proposed"] is True and rec["version"] == "v2"
+    assert (tmp_path / "inbox.jsonl").read_text().count('"op": "propose"') == 2
+
+
+def test_a_proposal_on_an_unknown_item_is_refused(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    assert store.record_proposal("nope", workflow="w", proposed=True) is False
+
+
+def test_items_without_proposals_read_as_empty(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _add(store)
+    assert store.items()[0]["proposals"] == {}

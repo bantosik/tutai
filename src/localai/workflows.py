@@ -268,6 +268,123 @@ def render_prompt(body: str, *, date: str, memos: str, vaults: str = "") -> str:
     return body
 
 
+# ── proposing ────────────────────────────────────────────────────────────
+
+PROPOSE_SYSTEM = """You decide whether one operation applies to one item.
+
+The operation:
+
+  {name} — {description}
+
+Answer "yes" if the operation applies to this item. Answer "no" if it
+does not.
+
+The transcript is automatic and often garbled — judge it on what it is
+about, not on whether it is well transcribed."""
+
+
+def proposable_workflows(registry: SkillRegistry, config: AppConfig) -> list[Skill]:
+    """Workflows that are offered per item.
+
+    A workflow with `propose: false` is about a *set* rather than an item
+    — propose-vault reads the whole homeless corpus and asks what vaults
+    are missing, which is not a question any single memo can be asked.
+    Those are run directly; they are not offered.
+    """
+    out = list(registry.workflows())
+    for vault in config.vaults:
+        out += [s for s in registry.workflows(vault.name) if s.vault == vault.name]
+    return [s for s in out if s.dispatch.get("propose", True)]
+
+
+def proposable(items: list[dict[str, Any]], skill: Skill) -> list[dict[str, Any]]:
+    """Items a workflow may be *offered* for.
+
+    Structural only — lane, source, gate, and the loop guard. Deliberately
+    not vault: which vault an item was routed to is a different classifier's
+    answer to a different question, and letting it gate proposals would put
+    the vault back at the top of the design, deciding what may even be
+    considered. Whether a tango workflow applies is a question about the
+    memo, answered from the workflow's own description.
+    """
+    select = skill.dispatch.get("select") or {}
+    want_source = select.get("source", "memo")
+    want_gate = select.get("gate", "keep")
+    writes_inbox = "inbox" in str(skill.dispatch.get("output") or "")
+
+    out = []
+    for item in items:
+        if item.get("lane") != "library":
+            continue
+        if writes_inbox and item.get("source") == "agent":
+            continue
+        if want_source != "any" and item.get("source") != want_source:
+            continue
+        if want_gate != "any" and item.get("gate") != want_gate:
+            continue
+        out.append(item)
+    return out
+
+
+def proposal_version(skill: Skill) -> str:
+    """Version of everything the classifier is shown.
+
+    The workflow's description, and the system prompt wrapped around it.
+    Not the workflow's *body*: editing what an operation does when it runs
+    does not change whether it applies to an item; editing what it says it
+    is, does.
+
+    Including the system prompt is not fussiness — leaving it out was a
+    real bug. Changing the classifier's instructions re-selected nothing,
+    so every stale answer stayed and looked current, which is the exact
+    failure a derived version exists to prevent.
+    """
+    material = PROPOSE_SYSTEM + "\n" + skill.description
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:8]
+
+
+def propose(config: AppConfig, store: InboxStore, registry: SkillRegistry,
+            limit: int) -> int:
+    """Ask every proposable workflow about every item it could apply to.
+
+    Every workflow is asked rather than one classifier picking among them:
+    the answers are independent, an item may warrant two operations or
+    none, and a single choice would force exactly one. The cost is one
+    small-model call per (item, workflow) that has not already been
+    answered at the current description — which is why "no" is recorded.
+    """
+    workflows = proposable_workflows(registry, config)
+    if not workflows:
+        log("info", "no_workflows")
+        return 0
+    ep = resolve_llm_backend(config.models)
+    model = config.models.llm_intent_fast_model
+
+    asked = 0
+    with httpx.Client(timeout=120.0) as client:
+        for skill in workflows:
+            version = proposal_version(skill)
+            system = PROPOSE_SYSTEM.format(name=skill.name,
+                                           description=skill.description.strip())
+            pending = [
+                i for i in proposable(store.items(), skill)
+                if (i.get("proposals") or {}).get(skill.name, {}).get("version") != version
+            ]
+            if len(pending) > limit:
+                log("info", "backlog_capped", workflow=skill.name,
+                    deferred=len(pending) - limit)
+                pending = pending[:limit]
+            for item in pending:
+                text = (item.get("response") or "")[:CLASSIFY_CHARS]
+                answer = _choice(client, ep, model, system, text, ["yes", "no"])
+                store.record_proposal(item["id"], workflow=skill.name,
+                                      proposed=answer == "yes",
+                                      vault=skill.vault, version=version)
+                asked += 1
+            log("info", "proposed_over", workflow=skill.name, asked=len(pending))
+    return asked
+
+
 # ── what a workflow operates on ──────────────────────────────────────────
 
 def selectable(items: list[dict[str, Any]], skill: Skill,
@@ -294,22 +411,18 @@ def selectable(items: list[dict[str, Any]], skill: Skill,
     starts it.
     """
     select = skill.dispatch.get("select") or {}
-    want_vault = select.get("vault", vault.name if vault else "any")
-    want_source = select.get("source", "memo")
-    want_gate = select.get("gate", "keep")
-    writes_inbox = "inbox" in str(skill.dispatch.get("output") or "")
-
+    want_vault = select.get("vault")
     out = []
-    for item in items:
-        if item.get("lane") != "library":
-            continue
-        if writes_inbox and item.get("source") == "agent":
-            continue
-        if want_vault != "any" and (item.get("vault") or "none") != want_vault:
-            continue
-        if want_source != "any" and item.get("source") != want_source:
-            continue
-        if want_gate != "any" and item.get("gate") != want_gate:
+    for item in proposable(items, skill):
+        # A proposed workflow runs on what it was proposed for. A
+        # non-proposable one (about a set, not an item) falls back to its
+        # declared filter — that is the only place `vault` still selects,
+        # and only because a corpus-level workflow has no proposals to go
+        # on.
+        if skill.dispatch.get("propose", True):
+            if not (item.get("proposals") or {}).get(skill.name, {}).get("proposed"):
+                continue
+        elif want_vault and want_vault != "any" and (item.get("vault") or "none") != want_vault:
             continue
         out.append(item)
     return out
@@ -519,7 +632,8 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("command", help="'triage' or a workflow name (e.g. class-note)")
+    ap.add_argument("command",
+                    help="'triage', 'propose', or a workflow name (e.g. class-note)")
     ap.add_argument("--vault", help="restrict to one vault")
     ap.add_argument("--limit", type=int, default=25,
                     help="cap per pass; the remainder is logged, not dropped")
@@ -538,6 +652,12 @@ def main() -> int:
         return 0
 
     registry = SkillRegistry(watch=False, vault_dirs=vault_skill_dirs())
+
+    if args.command == "propose":
+        n = propose(config, store, registry, args.limit)
+        log("info", "asked", count=n)
+        return 0
+
     found = False
     ran = 0
     for vault in config.vaults:

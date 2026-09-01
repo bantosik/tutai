@@ -166,7 +166,7 @@ def test_snapshot_counts_lanes_and_unread(monkeypatch) -> None:
         {"lane": "triage", "read": False},
     ]))
     assert got["inbox"] == {"lanes": {"library": 2, "triage": 1}, "unread": 2,
-                            "total": 3, "stages": {}}
+                            "total": 3, "stages": {}, "offers": {}}
 
 
 def test_needs_attention_is_triage_or_failure(monkeypatch) -> None:
@@ -239,3 +239,22 @@ def test_a_refused_stage_needs_attention(monkeypatch) -> None:
                        "stages": {"class-note": {"status": "rejected"}}}])
     assert snapshot(ok)["needs_attention"] is False
     assert snapshot(bad)["needs_attention"] is True
+
+
+def test_offers_count_only_what_is_still_waiting(monkeypatch) -> None:
+    # An offer already taken is history, not work. Counting it would make
+    # the number grow as you got through the queue.
+    monkeypatch.setattr(
+        "localai.status.pipeline_status",
+        lambda *a, **k: {"installed": False, "last_exit": None, "dead_letter": []},
+    )
+    got = snapshot(_StubInbox([
+        {"lane": "library", "read": True,
+         "proposals": {"class-note": {"proposed": True}}},
+        {"lane": "library", "read": True,
+         "proposals": {"class-note": {"proposed": True}},
+         "stages": {"class-note": {"status": "ok"}}},
+        {"lane": "library", "read": True,
+         "proposals": {"class-note": {"proposed": False}}},
+    ]))
+    assert got["inbox"]["offers"] == {"class-note": 1}

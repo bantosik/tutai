@@ -109,6 +109,7 @@ INBOX_HTML = """<!DOCTYPE html>
            font-size: 10px; background: #8882; color: #888; margin-left: 4px; }
   .stage.ok { background: #5fb36426; color: #4a8f50; }
   .stage.rejected, .stage.failed { background: #d9534f26; color: #d9534f; }
+  .stage.offer { background: #4a90e226; color: #3b7bc4; }
   .stages-detail { font-size: 12px; color: #888; margin: 6px 0; }
   .stages-detail code { font-size: 11px; }
   table.lib tr.x td { padding: 0 0 10px; }
@@ -305,17 +306,33 @@ function shortDate(ts) {
 // you may want to search.
 function stageChips(i) {
   const st = i.stages || {};
-  return Object.keys(st).sort().map(name =>
+  const done = Object.keys(st).sort().map(name =>
     `<span class="stage ${esc(st[name].status)}" title="${esc(name)}: ` +
     `${esc(st[name].status)}${st[name].output ? " → " + esc(st[name].output) : ""}">` +
     `${esc(name)}</span>`).join("");
+  // Offers, not actions. A workflow that has already run on this item is
+  // not offered again — the chip would say "you could do the thing that
+  // is already done".
+  const offers = Object.keys(i.proposals || {}).sort()
+    .filter(n => (i.proposals[n] || {}).proposed && !st[n])
+    .map(n => `<span class="stage offer" title="proposed: run ${esc(n)}">` +
+              `${esc(n)}?</span>`).join("");
+  return done + offers;
 }
 
 function stagesDetail(i) {
   const st = i.stages || {};
+  const offers = Object.keys(i.proposals || {}).sort()
+    .filter(n => (i.proposals[n] || {}).proposed && !st[n]);
   const names = Object.keys(st).sort();
-  if (!names.length) return "";
-  return `<div class="stages-detail">` + names.map(n => {
+  if (!names.length && !offers.length) return "";
+  const offerLines = offers.map(n => {
+    const p = i.proposals[n] || {};
+    return `<span class="stage offer">${esc(n)}?</span> proposed` +
+           (p.vault ? ` → <code>${esc(p.vault)}</code>` : "") +
+           ` · <code>localai-workflow ${esc(n)}</code>`;
+  });
+  return `<div class="stages-detail">` + offerLines.concat(names.map(n => {
     const r = st[n];
     const bits = [`<span class="stage ${esc(r.status)}">${esc(n)}</span>`];
     if (r.output) bits.push(`→ <code>${esc(r.output)}</code>`);
@@ -324,7 +341,7 @@ function stagesDetail(i) {
     if (r.ts) bits.push(new Date(r.ts).toLocaleString());
     if (r.detail) bits.push(`— ${esc(r.detail)}`);
     return bits.join(" · ");
-  }).join("<br>") + `</div>`;
+  })).join("<br>") + `</div>`;
 }
 
 function previewText(i) {
@@ -533,6 +550,13 @@ async function loadStatus() {
 
   // What has been done to the library. Lane counts cannot say: an item a
   // workflow consumed stays in `library`.
+  const offers = STATUS.inbox.offers || {};
+  const offerNames = Object.keys(offers).sort();
+  if (offerNames.length) {
+    parts.push(grp("offered", offerNames
+      .map(n => `<b>${offers[n]}</b> ${esc(n)}`).join(" · ")));
+  }
+
   const stages = STATUS.inbox.stages || {};
   const names = Object.keys(stages).sort();
   if (names.length) {

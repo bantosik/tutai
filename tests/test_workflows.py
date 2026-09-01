@@ -205,7 +205,7 @@ def test_another_workflows_record_does_not_count() -> None:
 def _skill(**dispatch):
     from localai.skills import Skill
     from localai.wake_listener import CaptureProfile
-    return Skill(name="w", description="", triggers=[],
+    return Skill(name="w", description="d", triggers=[],
                  capture=CaptureProfile(silence_s=1.0, max_s=1.0),
                  dispatch={"kind": "llm", "workflow": True, **dispatch},
                  permissions=[], body="b", source_path=Path("x"))
@@ -216,63 +216,106 @@ def _item(**kw):
     return {**base, **kw}
 
 
-def test_a_workflow_can_select_items_with_no_vault() -> None:
-    # The case that did not exist before: most of a corpus routes to
-    # `none`, and nothing could touch any of it.
-    from localai.workflows import selectable
-    skill = _skill(select={"vault": "none"}, output="inbox")
-    assert len(selectable([_item()], skill, None)) == 1
+def _proposed(workflow="w", **kw):
+    return _item(proposals={workflow: {"proposed": True}}, **kw)
 
 
-def test_vault_any_takes_everything() -> None:
-    from localai.workflows import selectable
-    skill = _skill(select={"vault": "any"}, output="inbox")
+# ── proposing: structural filters only, never the vault ──────────────────
+
+def test_proposals_are_not_gated_on_which_vault_an_item_was_routed_to() -> None:
+    # The correction this design turns on. Which vault a *different*
+    # classifier picked must not decide what may even be considered here,
+    # or the vault is back at the top deciding everything downstream.
+    from localai.workflows import proposable
+    skill = _skill(output="vault")
     items = [_item(vault="none"), _item(vault="tango"), _item(vault="zettlekasten")]
-    assert len(selectable(items, skill, None)) == 3
+    assert len(proposable(items, skill)) == 3
 
 
-def test_a_vault_workflow_defaults_to_its_own_vault() -> None:
-    from localai.config import VaultConfig
+def test_the_gate_and_source_filters_still_apply_to_proposals() -> None:
+    from localai.workflows import proposable
+    skill = _skill(output="vault")
+    assert proposable([_item(gate="noise")], skill) == []
+    assert proposable([_item(source="skill")], skill) == []
+
+
+def test_only_library_items_are_proposable() -> None:
+    from localai.workflows import proposable
+    assert proposable([_item(lane="triage")], _skill(output="vault")) == []
+
+
+def test_a_workflow_writing_to_the_inbox_is_never_offered_its_own_output() -> None:
+    # Without this a proposer reads inbox items, writes an inbox item,
+    # reads that, and runs for ever. Not a config field on purpose: a
+    # configurable loop guard is a footgun with a switch on it.
+    from localai.workflows import proposable
+    skill = _skill(select={"source": "any"}, output="inbox")
+    items = [_item(source="memo"), _item(source="agent"), _item(source="skill")]
+    assert {i["source"] for i in proposable(items, skill)} == {"memo", "skill"}
+
+
+def test_a_vault_writing_workflow_may_be_offered_agent_items() -> None:
+    # It cannot cascade: its output is a note, not an inbox item.
+    from localai.workflows import proposable
+    skill = _skill(select={"source": "any"}, output="vault")
+    assert len(proposable([_item(source="agent")], skill)) == 1
+
+
+# ── running: on what was proposed ────────────────────────────────────────
+
+def test_a_workflow_runs_on_what_it_was_proposed_for() -> None:
     from localai.workflows import selectable
     skill = _skill(output="vault")
-    vault = VaultConfig(name="tango", path="/tmp/x")
-    items = [_item(vault="tango"), _item(vault="zettlekasten")]
-    assert len(selectable(items, skill, vault)) == 1
+    items = [_proposed(), _item()]
+    assert len(selectable(items, skill, None)) == 1
 
 
-def test_the_gate_and_source_filters_apply() -> None:
+def test_a_declined_proposal_does_not_run() -> None:
     from localai.workflows import selectable
-    skill = _skill(select={"vault": "none"}, output="inbox")
-    assert selectable([_item(gate="noise")], skill, None) == []
-    assert selectable([_item(source="skill")], skill, None) == []
+    skill = _skill(output="vault")
+    declined = _item(proposals={"w": {"proposed": False}})
+    assert selectable([declined], skill, None) == []
 
 
-def test_only_library_items_are_eligible() -> None:
+def test_an_unproposed_item_does_not_run() -> None:
+    # Nothing runs because it *could*; it runs because it was offered and
+    # the offer was taken.
     from localai.workflows import selectable
-    skill = _skill(select={"vault": "any"}, output="inbox")
-    assert selectable([_item(lane="triage")], skill, None) == []
+    assert selectable([_item()], _skill(output="vault"), None) == []
 
 
-# ── the termination guard ────────────────────────────────────────────────
-
-def test_a_workflow_writing_to_the_inbox_never_consumes_its_own_output() -> None:
-    # Without this a proposer reads inbox items, writes an inbox item,
-    # reads that, and runs for ever. It is not a config field on purpose:
-    # a configurable loop guard is a footgun with a switch on it.
+def test_another_workflows_proposal_does_not_count() -> None:
     from localai.workflows import selectable
-    skill = _skill(select={"vault": "any", "source": "any"}, output="inbox")
-    items = [_item(source="memo"), _item(source="agent"), _item(source="skill")]
+    item = _item(proposals={"other": {"proposed": True}})
+    assert selectable([item], _skill(output="vault"), None) == []
+
+
+def test_a_corpus_workflow_selects_by_its_own_filter_not_by_proposals() -> None:
+    # propose-vault asks what the whole homeless corpus is missing, which
+    # is not a question any single memo can be asked — so it is not
+    # offered per item, and falls back to its declared filter.
+    from localai.workflows import selectable
+    skill = _skill(propose=False, select={"vault": "none"}, output="inbox")
+    items = [_item(vault="none"), _item(vault="tango")]
     got = selectable(items, skill, None)
-    assert {i["source"] for i in got} == {"memo", "skill"}
+    assert len(got) == 1 and got[0]["vault"] == "none"
 
 
-def test_a_vault_writing_workflow_may_consume_agent_items() -> None:
-    # It cannot cascade: its output is a note, not an inbox item.
-    from localai.config import VaultConfig
-    from localai.workflows import selectable
-    skill = _skill(select={"vault": "tango", "source": "any"}, output="vault")
-    items = [_item(vault="tango", source="agent")]
-    assert len(selectable(items, skill, VaultConfig(name="tango", path="/tmp/x"))) == 1
+def test_proposal_version_tracks_the_description_not_the_body() -> None:
+    # Editing a workflow's prompt does not change whether it applies to an
+    # item; editing what it says it is, does.
+    from localai.skills import Skill
+    from localai.wake_listener import CaptureProfile
+    from localai.workflows import proposal_version
+
+    def mk(desc: str, body: str) -> Skill:
+        return Skill(name="w", description=desc, triggers=[],
+                     capture=CaptureProfile(silence_s=1.0, max_s=1.0),
+                     dispatch={"kind": "llm", "workflow": True},
+                     permissions=[], body=body, source_path=Path("x"))
+
+    assert proposal_version(mk("d", "body A")) == proposal_version(mk("d", "body B"))
+    assert proposal_version(mk("d", "b")) != proposal_version(mk("different", "b"))
 
 
 # ── grouping mode ────────────────────────────────────────────────────────

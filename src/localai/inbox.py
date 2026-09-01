@@ -15,6 +15,8 @@ line is an op:
      "lane": "library", "read": false}
     {"op": "update", "id": "...", "ts": "...", "lane": "triage",
      "read": true}             # only the fields being changed
+    {"op": "propose", "id": "...", "ts": "...", "workflow": "class-note",
+     "proposed": true, "vault": "tango", "version": "a1b2c3d4"}
     {"op": "stage",  "id": "...", "ts": "...", "stage": "class-note",
      "status": "ok", "prompt_version": "a1b2c3d4", "model": "...",
      "run": "...", "output": "tango:class/2023-10-13.md"}
@@ -103,6 +105,12 @@ VALID_SOURCES = ("skill", "memo", "agent")
 # (workflows.selectable) rather than in a config field, because a
 # configurable loop guard is a footgun with a switch on it.
 
+# What a proposal record may carry. A proposal says "this operation
+# applies to this item" — an offer, never an action. `proposed: false` is
+# recorded as deliberately as true: without it every pass re-asks every
+# question it has already answered.
+_PROPOSAL_FIELDS = ("ts", "proposed", "vault", "version", "why")
+
 # What a stage record may carry. `prompt_version` is derived from the
 # prompt text rather than declared, so it cannot go stale: change the
 # prompt and the version changes with it, which is what makes "which
@@ -135,6 +143,7 @@ def _with_lane(item: dict[str, Any]) -> dict[str, Any]:
     """
     item.setdefault("source", "skill")
     item.setdefault("stages", {})
+    item.setdefault("proposals", {})
     item.setdefault("derived_from", [])
     if "lane" in item and "read" in item:
         return item
@@ -264,6 +273,34 @@ class InboxStore:
         self._append(rec)
         return True
 
+    def record_proposal(
+        self,
+        item_id: str,
+        *,
+        workflow: str,
+        proposed: bool,
+        vault: str | None = None,
+        version: str | None = None,
+        why: str | None = None,
+    ) -> bool:
+        """Record whether a workflow applies to this item.
+
+        An offer, not an action: nothing runs because a proposal exists.
+        A workflow that produces something is started by a person, so this
+        is the annotation they choose from.
+        """
+        if not workflow or item_id not in {i["id"] for i in self.items()}:
+            return False
+        rec: dict[str, Any] = {
+            "op": "propose", "id": item_id, "ts": _now_iso(),
+            "workflow": workflow, "proposed": bool(proposed),
+        }
+        for key, value in (("vault", vault), ("version", version), ("why", why)):
+            if value:
+                rec[key] = value
+        self._append(rec)
+        return True
+
     def find_by_content_hash(self, content_hash: str) -> dict[str, Any] | None:
         """The existing item for this content, if any. Ingest uses it so a
         lost stage ledger re-ingests nothing: the ledger is the fast path,
@@ -343,6 +380,12 @@ class InboxStore:
                 folded[item_id].update(
                     {k: rec[k] for k in _MUTABLE_FIELDS if k in rec}
                 )
+            elif op == "propose" and item_id in folded:
+                workflow = rec.get("workflow")
+                if workflow:
+                    folded[item_id].setdefault("proposals", {})[str(workflow)] = {
+                        k: rec[k] for k in _PROPOSAL_FIELDS if k in rec
+                    }
             elif op == "stage" and item_id in folded:
                 stage = rec.get("stage")
                 if stage:

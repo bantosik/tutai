@@ -343,6 +343,46 @@ the failure is stochastic, so the same prompt usually clears it — then
 logs `rejected` and leaves the items unprocessed for a later pass rather
 than writing a note it just judged bad.
 
+### Proposals — what could be run, annotated on the item
+
+`localai-workflow propose` asks **every** proposable workflow about
+**every** item it could apply to, and records the answer — `yes` and `no`
+both — as `item["proposals"][<workflow>]`.
+
+Every workflow is asked rather than one classifier picking among them:
+the answers are independent, an item may warrant two operations or none,
+and a single `choice` would force exactly one. `no` is recorded as
+deliberately as `yes`, or every pass re-asks what it has already answered.
+
+**A proposal is an offer, never an action.** Nothing runs because one
+exists. `run_workflow` then selects on *"was I proposed for this item"* —
+which is why the vault stopped being the top-level concept: which vault a
+*different* classifier routed an item to no longer decides what may even
+be considered. `proposable()` filters on lane, source, gate and the loop
+guard, deliberately **not** on vault.
+
+`vault` and `gate` are still written by `triage` and still recorded. They
+are a truthful record of what that classifier said; they are simply no
+longer the selection key. The one place `vault` still selects is a
+workflow with `propose: false` — one that is about a *set* rather than an
+item (`propose-vault` asks what the whole homeless corpus is missing,
+which no single memo can be asked) and so has no proposals to go on.
+
+**The description is the classifier.** `class-note`'s first description
+explained why the workflow groups rather than what an item looks like,
+and it was proposed for 2 of 83 items. Rewritten as a criterion —
+subjects, not rationale — it reached 10, and with the classifier's own
+"no is the common answer" nudge removed, 15, every one agreeing with the
+vault router. Same lesson as [`docs/routing-eval.md`](docs/routing-eval.md),
+now on a second surface: a description is a routing prompt, not
+documentation.
+
+`proposal_version` therefore hashes **the description and the system
+prompt around it** — not the workflow body, because what an operation
+does when it runs does not change whether it applies. Leaving the system
+prompt out was a real bug: editing the classifier's instructions
+re-selected nothing, so every stale answer stayed and looked current.
+
 ### What a workflow operates on, and why nothing runs itself
 
 A workflow declares its input under `dispatch.select`:

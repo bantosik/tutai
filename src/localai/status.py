@@ -200,6 +200,9 @@ def snapshot(inbox: Any) -> dict[str, Any]:
     # library, which lane counts cannot answer: an item that a workflow
     # consumed stays in `library`, because it is still durable content.
     stages: dict[str, dict[str, int]] = {}
+    # {workflow: count} — offered and not yet run. This is the only number
+    # that is work waiting on a person; stage counts are history.
+    offers: dict[str, int] = {}
     unread = 0
     try:
         for item in inbox.items():
@@ -207,6 +210,9 @@ def snapshot(inbox: Any) -> dict[str, Any]:
             lanes[lane] = lanes.get(lane, 0) + 1
             if not item.get("read"):
                 unread += 1
+            for name, rec in (item.get("proposals") or {}).items():
+                if rec.get("proposed") and name not in (item.get("stages") or {}):
+                    offers[str(name)] = offers.get(str(name), 0) + 1
             for name, rec in (item.get("stages") or {}).items():
                 status = str(rec.get("status", "?"))
                 stages.setdefault(str(name), {})[status] = (
@@ -228,7 +234,7 @@ def snapshot(inbox: Any) -> dict[str, Any]:
     )
     return {
         "inbox": {"lanes": lanes, "unread": unread, "total": sum(lanes.values()),
-                  "stages": stages},
+                  "stages": stages, "offers": offers},
         "pipeline": pipeline,
         "needs_attention": needs_attention,
     }
