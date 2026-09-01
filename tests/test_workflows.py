@@ -330,3 +330,41 @@ def test_group_all_is_one_group() -> None:
 def test_group_all_of_nothing_is_no_groups() -> None:
     from localai.workflows import group_items
     assert group_items([], "all") == []
+
+
+# ── grouping modes and generated paths ───────────────────────────────────
+
+def test_group_item_is_one_per_item() -> None:
+    # An idea is standalone: two recorded minutes apart are two ideas,
+    # not one lesson.
+    from localai.workflows import group_items
+    items = [memo("20240126 221952-A.m4a"), memo("20240126 222105-B.m4a")]
+    assert len(group_items(items, "item")) == 2
+    assert len(group_items(items, "session")) == 1
+
+
+def test_slugify_folds_polish_diacritics() -> None:
+    # The filename has to be typeable and to match the vault's existing
+    # names, which are ASCII.
+    from localai.workflows import slugify
+    assert slugify("Pętle sprzężenia zwrotnego") == "petle-sprzezenia-zwrotnego"
+    assert slugify("Żółć, ćma i łąka!") == "zolc-cma-i-laka"
+
+
+def test_slugify_never_returns_empty() -> None:
+    from localai.workflows import slugify
+    assert slugify("!!!") == "note"
+    assert slugify("") == "note"
+
+
+def test_title_comes_from_a_heading_or_frontmatter() -> None:
+    from localai.workflows import title_of
+    assert title_of("# Rejestry\n\ntekst") == "Rejestry"
+    assert title_of('---\ntitle: "Nowa odsłona"\n---\n') == "Nowa odsłona"
+
+
+def test_no_title_is_reported_rather_than_guessed() -> None:
+    # Writing a file called note.md and hoping is how a vault fills with
+    # files nobody can find.
+    from localai.workflows import title_of
+    assert title_of("just a paragraph with no heading") == ""

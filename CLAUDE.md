@@ -326,12 +326,26 @@ spanning two years all carry the day they happened to sync — `vmtranscribe`
 documents this and sorts by filename for the same reason. Getting this
 wrong produced one "class" of 19 memos before it was caught.
 
-**Placeholders** in a workflow body: `{date}` and `{memos}`, substituted
-by `render_prompt`. An unknown one is left visible rather than expanded to
+**Placeholders** in a workflow body: `{date}`, `{when}` (full recording
+timestamp), `{id}` (its digits), `{memos}`, and `{vaults}`, substituted by
+`render_prompt`. An unknown one is left visible rather than expanded to
 empty — a prompt that still says `{teacher}` is debuggable, one that
 silently says nothing is not. `{date}` was missing once and the model,
 left to infer a format, produced `13.10.2023` for twelve notes and
 `2024-01-24` for two.
+
+**`group:`** decides how many items one run consumes — `session` (memos
+recorded close together: one class, one evening), `item` (one at a time;
+an idea is standalone, and two recorded minutes apart are two ideas), or
+`all` (the whole set, for a workflow whose question is about the corpus).
+
+**`path:`** may use `{date}`, `{id}` and `{slug}`, where the slug comes
+from the generated note's own title — so a vault whose files are named
+`20251211175143-indieauth-specification.md` gets notes that match, rather
+than the vault bending to the tool. A note with no title is a failure, not
+a file called `note.md`. And a re-run reuses the path recorded in the
+stage record rather than re-deriving it: a slightly different title would
+otherwise write a new file and orphan the old one.
 
 **`reject:`** in a workflow's dispatch is negative space on the generated
 output: a list of regexes that must not match. Enumerating what must not

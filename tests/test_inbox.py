@@ -377,3 +377,15 @@ def test_items_without_proposals_read_as_empty(tmp_path: Path) -> None:
     store = _store(tmp_path)
     _add(store)
     assert store.items()[0]["proposals"] == {}
+
+
+def test_a_stage_output_survives_to_be_reused(tmp_path: Path) -> None:
+    # A path built from a generated title is not stable across
+    # regenerations. The recorded output is what makes a re-run overwrite
+    # the note it made before instead of orphaning it.
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    store.record_stage(item_id, stage="idea-note", status="ok",
+                       output="zettlekasten:20260825181507-petle.md")
+    rec = store.items()[0]["stages"]["idea-note"]
+    assert rec["output"].split(":", 1)[1] == "20260825181507-petle.md"

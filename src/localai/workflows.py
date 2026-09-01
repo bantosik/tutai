@@ -254,7 +254,8 @@ def render_vaults(config: AppConfig) -> str:
     return "\n".join(f"- {n}: {d}" for n, d in described.items())
 
 
-def render_prompt(body: str, *, date: str, memos: str, vaults: str = "") -> str:
+def render_prompt(body: str, *, date: str, memos: str, vaults: str = "",
+                  when: str = "", ident: str = "") -> str:
     """Substitute every placeholder a workflow body may use.
 
     `{date}` was missing once and the model, left to infer a format from
@@ -262,8 +263,14 @@ def render_prompt(body: str, *, date: str, memos: str, vaults: str = "") -> str:
     `2024-01-24` for two. An unknown placeholder is left visible rather
     than expanded to empty: a prompt that still says `{teacher}` is
     debuggable, one that silently says nothing is not.
+
+    `{when}` is the full recording timestamp and `{id}` its digits. A
+    vault whose notes are stamped `created: 2025-12-11T17:51:43` needs
+    the first; one whose filenames start `20251211175143` needs the
+    second. Both supplied rather than inferred, for the same reason.
     """
-    for key, value in (("date", date), ("memos", memos), ("vaults", vaults)):
+    for key, value in (("date", date), ("when", when), ("id", ident),
+                       ("memos", memos), ("vaults", vaults)):
         body = body.replace("{" + key + "}", value)
     return body
 
@@ -429,15 +436,47 @@ def selectable(items: list[dict[str, Any]], skill: Skill,
 
 
 def group_items(items: list[dict[str, Any]], how: str) -> list[list[dict[str, Any]]]:
-    """`session` groups by when they were recorded; `all` is one group.
+    """How many items one run of a workflow consumes.
 
-    A workflow that proposes across the corpus needs to see it all at
-    once — "these twelve look like one subject" is not a statement any
-    single item can support.
+      session  memos recorded close together — one class, one evening
+      item     one at a time; an idea is standalone, and two recorded
+               minutes apart are two ideas, not one
+      all      the whole set at once, for a workflow whose question is
+               about the corpus rather than any single item
     """
     if how == "all":
         return [items] if items else []
+    if how == "item":
+        return [[i] for i in items]
     return group_by_session(items)
+
+
+_SLUG_STRIP = re.compile(r"[^a-z0-9]+")
+_TITLE = re.compile(r"^#\s+(.+)$|^title:\s*[\"']?(.+?)[\"']?\s*$", re.MULTILINE)
+
+
+def slugify(text: str, limit: int = 60) -> str:
+    """A filename fragment from a generated note's own title.
+
+    Polish diacritics fold to ASCII so the filename is typeable and
+    matches the vault's existing names; anything else becomes a hyphen.
+    """
+    folded = text.lower()
+    for a, b in zip("ąćęłńóśźż", "acelnoszz"):
+        folded = folded.replace(a, b)
+    slug = _SLUG_STRIP.sub("-", folded).strip("-")
+    return slug[:limit].rstrip("-") or "note"
+
+
+def title_of(content: str) -> str:
+    """The note's own title — its first `# ` heading, or a frontmatter
+    `title:`. Empty when it has neither, which the caller must handle
+    rather than writing a file called `note.md` and hoping."""
+    for match in _TITLE.finditer(content):
+        found = match.group(1) or match.group(2)
+        if found and found.strip():
+            return found.strip()
+    return ""
 
 
 # ── running one workflow ─────────────────────────────────────────────────
@@ -523,9 +562,17 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
     written = 0
     used: set[str] = set()
     model = skill.backend or config.models.llm_remote_model
+    template = str(skill.dispatch.get("path") or "{date}.md")
     for group in groups:
-        date = _when(group[0])[:10] if group else ""
-        rel = str(skill.dispatch.get("path") or "{date}.md").format(date=date)
+        when = _when(group[0]) if group else ""
+        date, ident = when[:10], re.sub(r"[^0-9]", "", when)[:14]
+
+        def resolve(slug: str = "{slug}") -> str:
+            return (template.replace("{date}", date)
+                            .replace("{id}", ident)
+                            .replace("{slug}", slug))
+
+        rel = resolve()
         # Two sessions on one day — an afternoon practica and an evening
         # class — resolve to the same path. Suffix the second rather than
         # merging them, because they may be different teachers and the
@@ -540,7 +587,8 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
                 n += 1
             rel = f"{stem}-{n}{dot}{ext}"
         used.add(rel)
-        prompt = render_prompt(skill.body, date=date, memos=render_memos(group),
+        prompt = render_prompt(skill.body, date=date, when=when, ident=ident,
+                               memos=render_memos(group),
                                vaults=render_vaults(config))
         # Overwrite only where this workflow has produced something for
         # these items before. A fresh group must never clobber a note that
@@ -555,6 +603,9 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
                 log("info", "would_propose", from_items=len(group),
                     prompt_version=version)
             else:
+                # `{slug}` is still a placeholder here: it comes from the
+                # note's own title, which does not exist until it is
+                # written. Showing it unresolved beats inventing one.
                 log("info", "would_write", path=rel, memos=len(group), date=date,
                     overwrite=prior, prompt_version=version)
             written += 1
@@ -597,6 +648,37 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
                 chars=len(content))
             written += 1
             continue
+
+        # A path built from the note's own title is not stable across
+        # regenerations: a slightly different title writes a new file and
+        # orphans the old one. The stage record already knows where this
+        # group's output went, so a re-run overwrites it rather than
+        # accumulating near-duplicates.
+        previous = next(
+            (str((i.get("stages") or {}).get(skill.name, {}).get("output") or "")
+             for i in group
+             if (i.get("stages") or {}).get(skill.name, {}).get("status") == "ok"),
+            "",
+        )
+        if previous.startswith(f"{vault.name}:" if vault else "") and ":" in previous:
+            rel = previous.split(":", 1)[1]
+        elif "{slug}" in rel:
+            title = title_of(content)
+            if not title:
+                log("warn", "no_title", detail="the note has no heading to name it by")
+                for item in group:
+                    store.record_stage(item["id"], stage=skill.name, status="failed",
+                                       run=run_id, prompt_version=version, model=model,
+                                       detail="generated note has no title")
+                continue
+            rel = resolve(slugify(title))
+            if rel in used:
+                stem, dot, ext = rel.rpartition(".")
+                n = 2
+                while f"{stem}-{n}{dot}{ext}" in used:
+                    n += 1
+                rel = f"{stem}-{n}{dot}{ext}"
+            used.add(rel)
 
         # Past the inbox branch, the output is a note — and the guard at
         # the top of this function returned when there was no vault to
