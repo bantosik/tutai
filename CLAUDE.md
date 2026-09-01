@@ -343,6 +343,43 @@ the failure is stochastic, so the same prompt usually clears it — then
 logs `rejected` and leaves the items unprocessed for a later pass rather
 than writing a note it just judged bad.
 
+### What a workflow operates on, and why nothing runs itself
+
+A workflow declares its input under `dispatch.select`:
+
+```yaml
+select:
+  vault: none | any | <name>   # default: the owning vault
+  source: memo | any           # default: memo
+  gate: keep | any             # default: keep
+group: session | all           # default: session
+output: vault | inbox
+```
+
+`vault: none` is what makes the majority of a corpus reachable at all —
+most items route nowhere, and before this nothing could touch them. A
+workflow with no owning vault is **global** (`~/.localai/skills/`), and it
+cannot write notes: with no vault there is nowhere to put one, so it must
+declare `output: inbox` and its result is a *proposal*, landing in
+`triage` with `source: agent` and `derived_from` naming the items it came
+from.
+
+**One rule is not declarable.** A workflow whose output is the inbox may
+never consume an `agent` item — its own kind of output. Otherwise a
+proposer reads inbox items, writes an inbox item, reads that, and runs for
+ever. It lives in `workflows.selectable`, not in config, because a
+configurable loop guard is a footgun with a switch on it.
+
+**The guard stops a cascade, not the cost of the first pass**, which is
+why generation still needs a person to start it. The line worth holding:
+
+- **Annotation may auto-run.** `triage` sets `vault` and `gate`, creates
+  nothing, and converges — each item is annotated once.
+- **Generation may not.** It creates something every time it runs, so a
+  human click is what bounds it. Stage records make a re-run idempotent
+  per `(item, prompt_version)`; they do not make a *cascade* impossible,
+  and only the click does.
+
 ### What has already been done to an item
 
 **Three questions, three fields.** `lane` is where an item sits, `read` is

@@ -245,7 +245,16 @@ def stage_is_current(item: dict[str, Any], stage: str, version: str) -> bool:
     return bool(rec) and rec.get("prompt_version") == version
 
 
-def render_prompt(body: str, *, date: str, memos: str) -> str:
+def render_vaults(config: AppConfig) -> str:
+    """The vault registry as a workflow sees it — used by a proposer to
+    say what is *missing*, so it has to know what already exists."""
+    described = describable_vaults(config)
+    if not described:
+        return "(none configured)"
+    return "\n".join(f"- {n}: {d}" for n, d in described.items())
+
+
+def render_prompt(body: str, *, date: str, memos: str, vaults: str = "") -> str:
     """Substitute every placeholder a workflow body may use.
 
     `{date}` was missing once and the model, left to infer a format from
@@ -254,9 +263,68 @@ def render_prompt(body: str, *, date: str, memos: str) -> str:
     than expanded to empty: a prompt that still says `{teacher}` is
     debuggable, one that silently says nothing is not.
     """
-    for key, value in (("date", date), ("memos", memos)):
+    for key, value in (("date", date), ("memos", memos), ("vaults", vaults)):
         body = body.replace("{" + key + "}", value)
     return body
+
+
+# ── what a workflow operates on ──────────────────────────────────────────
+
+def selectable(items: list[dict[str, Any]], skill: Skill,
+               vault: VaultConfig | None) -> list[dict[str, Any]]:
+    """The items a workflow may operate on.
+
+    Declared by the workflow under `dispatch.select`:
+
+        select:
+          vault: none | any | <name>   default: the owning vault
+          source: memo | any           default: memo
+          gate: keep | any             default: keep
+
+    One rule is *not* declarable. A workflow whose output is the inbox may
+    never consume an `agent` item — that is, its own kind of output. Without
+    it, a proposer reads inbox items, writes an inbox item, reads that, and
+    runs for ever. Making it a config field would be a footgun with a
+    switch on it, so it lives here.
+
+    This is why generation still needs a click even with the guard in
+    place: the guard stops a *cascade*, not the cost of the first pass.
+    Annotation (triage: sets vault/gate, creates nothing, converges per
+    item) is safe to automate. Generation creates something, so a person
+    starts it.
+    """
+    select = skill.dispatch.get("select") or {}
+    want_vault = select.get("vault", vault.name if vault else "any")
+    want_source = select.get("source", "memo")
+    want_gate = select.get("gate", "keep")
+    writes_inbox = "inbox" in str(skill.dispatch.get("output") or "")
+
+    out = []
+    for item in items:
+        if item.get("lane") != "library":
+            continue
+        if writes_inbox and item.get("source") == "agent":
+            continue
+        if want_vault != "any" and (item.get("vault") or "none") != want_vault:
+            continue
+        if want_source != "any" and item.get("source") != want_source:
+            continue
+        if want_gate != "any" and item.get("gate") != want_gate:
+            continue
+        out.append(item)
+    return out
+
+
+def group_items(items: list[dict[str, Any]], how: str) -> list[list[dict[str, Any]]]:
+    """`session` groups by when they were recorded; `all` is one group.
+
+    A workflow that proposes across the corpus needs to see it all at
+    once — "these twelve look like one subject" is not a statement any
+    single item can support.
+    """
+    if how == "all":
+        return [items] if items else []
+    return group_by_session(items)
 
 
 # ── running one workflow ─────────────────────────────────────────────────
@@ -309,11 +377,18 @@ def _strip_fence(text: str) -> str:
     return m.group(1).strip() if m else text
 
 
-def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
+def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None,
                  skill: Skill, *, dry_run: bool, limit: int,
                  redo: bool = False) -> int:
-    """Run one vault workflow over that vault's un-processed items."""
+    """Run one workflow. `vault` is None for a global one, which cannot
+    write notes and must declare `output: inbox`."""
     version = prompt_version(skill.body)
+    output_spec = str(skill.dispatch.get("output") or "vault")
+    if vault is None and "vault" in output_spec:
+        log("error", "needs_a_vault", skill=skill.name,
+            detail="a global workflow cannot write notes; declare output: inbox")
+        return 0
+
     # Selection is by stage record, not by lane. An item stays in
     # `library` for ever — it is durable content, and a memo that became a
     # class note is still a memo you may want to search. What changes is
@@ -322,11 +397,10 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
     # A changed prompt therefore re-selects on its own: the derived
     # version stops matching and the item becomes eligible again. `redo`
     # is only needed to re-run at the *same* prompt.
-    candidates = [i for i in store.items()
-                  if i.get("vault") == vault.name and i.get("lane") == "library"]
+    candidates = selectable(store.items(), skill, vault)
     items = [i for i in candidates
              if redo or not stage_is_current(i, skill.name, version)]
-    groups = group_by_session(items)
+    groups = group_items(items, str(skill.dispatch.get("group") or "session"))
     if len(groups) > limit:
         log("info", "backlog_capped", deferred=len(groups) - limit)
         groups = groups[:limit]
@@ -337,7 +411,7 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
     used: set[str] = set()
     model = skill.backend or config.models.llm_remote_model
     for group in groups:
-        date = _when(group[0])[:10]
+        date = _when(group[0])[:10] if group else ""
         rel = str(skill.dispatch.get("path") or "{date}.md").format(date=date)
         # Two sessions on one day — an afternoon practica and an evening
         # class — resolve to the same path. Suffix the second rather than
@@ -353,15 +427,24 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
                 n += 1
             rel = f"{stem}-{n}{dot}{ext}"
         used.add(rel)
-        prompt = render_prompt(skill.body, date=date, memos=render_memos(group))
+        prompt = render_prompt(skill.body, date=date, memos=render_memos(group),
+                               vaults=render_vaults(config))
         # Overwrite only where this workflow has produced something for
         # these items before. A fresh group must never clobber a note that
         # arrived some other way.
         prior = any((i.get("stages") or {}).get(skill.name, {}).get("status") == "ok"
                     for i in group)
         if dry_run:
-            log("info", "would_write", path=rel, memos=len(group), date=date,
-                overwrite=prior, prompt_version=version)
+            # Say which sink, because "would_write path=2026-08-10.md" for
+            # something that writes a proposal to the inbox is a plausible
+            # sentence about the wrong thing.
+            if "inbox" in output_spec:
+                log("info", "would_propose", from_items=len(group),
+                    prompt_version=version)
+            else:
+                log("info", "would_write", path=rel, memos=len(group), date=date,
+                    overwrite=prior, prompt_version=version)
+            written += 1
             continue
         run_id = uuid.uuid4().hex[:12]
         reject = [str(p) for p in (skill.dispatch.get("reject") or [])]
@@ -381,6 +464,31 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
                                    run=run_id, prompt_version=version, model=model,
                                    detail=f"reject pattern {tripped}")
             continue
+        if "inbox" in output_spec:
+            # A proposal, not content. It lands in `triage` because that
+            # is what the lane is for: an open decision that is the user's.
+            # One item per run, not per finding — four separate rows for
+            # one pass is four things to dismiss.
+            proposal = store.add(
+                skill=skill.name, snippet="", transcript="", response=content,
+                source="agent", lane="triage",
+                derived_from=[i["id"] for i in group],
+                meta={"workflow": skill.name, "prompt_version": version,
+                      "model": model, "from_items": len(group)},
+            )
+            for item in group:
+                store.record_stage(item["id"], stage=skill.name, status="ok",
+                                   run=run_id, prompt_version=version, model=model,
+                                   output=f"inbox:{proposal['id']}")
+            log("info", "proposed", id=proposal["id"], from_items=len(group),
+                chars=len(content))
+            written += 1
+            continue
+
+        # Past the inbox branch, the output is a note — and the guard at
+        # the top of this function returned when there was no vault to
+        # write one into.
+        assert vault is not None
         try:
             res = write_note(
                 vault_root=vault.resolved_path, rel_path=rel, content=content + "\n",
@@ -430,6 +538,7 @@ def main() -> int:
         return 0
 
     registry = SkillRegistry(watch=False, vault_dirs=vault_skill_dirs())
+    found = False
     ran = 0
     for vault in config.vaults:
         if args.vault and vault.name != args.vault:
@@ -440,9 +549,24 @@ def main() -> int:
         if not skill.is_workflow:
             log("error", "not_a_workflow", skill=args.command, vault=vault.name)
             return 2
+        found = True
         ran += run_workflow(config, store, vault, skill, dry_run=args.dry_run,
                             limit=args.limit, redo=args.redo)
-    if ran == 0:
+
+    # A global workflow — one that acts on items regardless of where they
+    # were routed, which is most of them: the majority of a corpus has no
+    # vault, and without this nothing could ever touch it.
+    if not found and not args.vault:
+        skill = registry.get(args.command)
+        if skill is not None and skill.is_workflow:
+            found = True
+            ran += run_workflow(config, store, None, skill, dry_run=args.dry_run,
+                                limit=args.limit, redo=args.redo)
+
+    if not found:
+        log("error", "unknown_workflow", command=args.command)
+        return 2
+    if ran == 0 and not args.dry_run:
         log("info", "nothing_to_do", command=args.command)
     return 0
 

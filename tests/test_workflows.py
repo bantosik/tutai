@@ -8,6 +8,8 @@ good as the timestamp it groups on, which is what most of this pins.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from localai.workflows import _strip_fence, _when, group_by_session, render_memos
 
 
@@ -196,3 +198,92 @@ def test_another_workflows_record_does_not_count() -> None:
     from localai.workflows import stage_is_current
     item = {"stages": {"concept-extract": {"prompt_version": "v1"}}}
     assert stage_is_current(item, "class-note", "v1") is False
+
+
+# ── what a workflow may operate on ───────────────────────────────────────
+
+def _skill(**dispatch):
+    from localai.skills import Skill
+    from localai.wake_listener import CaptureProfile
+    return Skill(name="w", description="", triggers=[],
+                 capture=CaptureProfile(silence_s=1.0, max_s=1.0),
+                 dispatch={"kind": "llm", "workflow": True, **dispatch},
+                 permissions=[], body="b", source_path=Path("x"))
+
+
+def _item(**kw):
+    base = {"lane": "library", "source": "memo", "vault": "none", "gate": "keep"}
+    return {**base, **kw}
+
+
+def test_a_workflow_can_select_items_with_no_vault() -> None:
+    # The case that did not exist before: most of a corpus routes to
+    # `none`, and nothing could touch any of it.
+    from localai.workflows import selectable
+    skill = _skill(select={"vault": "none"}, output="inbox")
+    assert len(selectable([_item()], skill, None)) == 1
+
+
+def test_vault_any_takes_everything() -> None:
+    from localai.workflows import selectable
+    skill = _skill(select={"vault": "any"}, output="inbox")
+    items = [_item(vault="none"), _item(vault="tango"), _item(vault="zettlekasten")]
+    assert len(selectable(items, skill, None)) == 3
+
+
+def test_a_vault_workflow_defaults_to_its_own_vault() -> None:
+    from localai.config import VaultConfig
+    from localai.workflows import selectable
+    skill = _skill(output="vault")
+    vault = VaultConfig(name="tango", path="/tmp/x")
+    items = [_item(vault="tango"), _item(vault="zettlekasten")]
+    assert len(selectable(items, skill, vault)) == 1
+
+
+def test_the_gate_and_source_filters_apply() -> None:
+    from localai.workflows import selectable
+    skill = _skill(select={"vault": "none"}, output="inbox")
+    assert selectable([_item(gate="noise")], skill, None) == []
+    assert selectable([_item(source="skill")], skill, None) == []
+
+
+def test_only_library_items_are_eligible() -> None:
+    from localai.workflows import selectable
+    skill = _skill(select={"vault": "any"}, output="inbox")
+    assert selectable([_item(lane="triage")], skill, None) == []
+
+
+# ── the termination guard ────────────────────────────────────────────────
+
+def test_a_workflow_writing_to_the_inbox_never_consumes_its_own_output() -> None:
+    # Without this a proposer reads inbox items, writes an inbox item,
+    # reads that, and runs for ever. It is not a config field on purpose:
+    # a configurable loop guard is a footgun with a switch on it.
+    from localai.workflows import selectable
+    skill = _skill(select={"vault": "any", "source": "any"}, output="inbox")
+    items = [_item(source="memo"), _item(source="agent"), _item(source="skill")]
+    got = selectable(items, skill, None)
+    assert {i["source"] for i in got} == {"memo", "skill"}
+
+
+def test_a_vault_writing_workflow_may_consume_agent_items() -> None:
+    # It cannot cascade: its output is a note, not an inbox item.
+    from localai.config import VaultConfig
+    from localai.workflows import selectable
+    skill = _skill(select={"vault": "tango", "source": "any"}, output="vault")
+    items = [_item(vault="tango", source="agent")]
+    assert len(selectable(items, skill, VaultConfig(name="tango", path="/tmp/x"))) == 1
+
+
+# ── grouping mode ────────────────────────────────────────────────────────
+
+def test_group_all_is_one_group() -> None:
+    from localai.workflows import group_items
+    items = [memo("20231013 182148-A.m4a"), memo("20260826 142207-B.m4a")]
+    assert len(group_items(items, "all")) == 1
+    assert len(group_items(items, "session")) == 2
+
+
+def test_group_all_of_nothing_is_no_groups() -> None:
+    from localai.workflows import group_items
+    assert group_items([], "all") == []

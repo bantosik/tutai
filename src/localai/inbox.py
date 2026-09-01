@@ -96,6 +96,13 @@ VALID_LANES = (
 #   agent  proposed by a run rather than asked for by a person
 VALID_SOURCES = ("skill", "memo", "agent")
 
+# `agent` is load-bearing beyond provenance: it is how the system stays
+# terminating. A workflow that reads inbox items and writes an inbox item
+# would otherwise consume its own output for ever, so nothing that writes
+# to the inbox may consume an `agent` item. That rule lives in code
+# (workflows.selectable) rather than in a config field, because a
+# configurable loop guard is a footgun with a switch on it.
+
 # What a stage record may carry. `prompt_version` is derived from the
 # prompt text rather than declared, so it cannot go stale: change the
 # prompt and the version changes with it, which is what makes "which
@@ -128,6 +135,7 @@ def _with_lane(item: dict[str, Any]) -> dict[str, Any]:
     """
     item.setdefault("source", "skill")
     item.setdefault("stages", {})
+    item.setdefault("derived_from", [])
     if "lane" in item and "read" in item:
         return item
     lane, read = _LEGACY_STATUS_LANE.get(
@@ -167,6 +175,7 @@ class InboxStore:
         source: str = "skill",
         content_hash: str | None = None,
         meta: dict[str, Any] | None = None,
+        derived_from: list[str] | None = None,
     ) -> dict[str, Any]:
         """Append a new item and return it (with generated id).
 
@@ -185,6 +194,12 @@ class InboxStore:
         `meta` is free-form provenance for the source that produced the
         item (a memo's filename, duration, detected language). The store
         never interprets it.
+
+        `derived_from` is the ids this item was produced from — the edge
+        that makes a derivation traceable in both directions, so "what
+        did this proposal come from" and "what has been made out of this
+        memo" are both answerable. Immutable after add: a derivation that
+        could be rewritten is not a record of anything.
         """
         if lane not in VALID_LANES:
             raise ValueError(f"unknown lane: {lane!r} (expected one of {VALID_LANES})")
@@ -205,6 +220,8 @@ class InboxStore:
         }
         if content_hash:
             item["content_hash"] = content_hash
+        if derived_from:
+            item["derived_from"] = list(derived_from)
         if meta:
             item["meta"] = meta
         if uid is not None:

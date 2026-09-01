@@ -295,3 +295,20 @@ def test_items_without_stages_read_as_empty(tmp_path: Path) -> None:
          "skill": "s", "response": "r", "status": "new"},
     )
     assert store.items()[0]["stages"] == {}
+
+
+def test_derived_from_records_what_an_item_was_made_of(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    a, b = _add(store)["id"], _add(store)["id"]
+    proposal = store.add(skill="propose-vault", snippet="", transcript="",
+                         response="## Proposed", source="agent", lane="triage",
+                         derived_from=[a, b])
+    assert proposal["derived_from"] == [a, b]
+    assert proposal["lane"] == "triage"
+    assert store.items()[0]["derived_from"] == [a, b]
+
+
+def test_items_with_no_derivation_read_as_an_empty_list(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _add(store)
+    assert store.items()[0]["derived_from"] == []
