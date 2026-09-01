@@ -343,9 +343,46 @@ the failure is stochastic, so the same prompt usually clears it — then
 logs `rejected` and leaves the items unprocessed for a later pass rather
 than writing a note it just judged bad.
 
-**`--redo`** reruns over items already marked `done`, overwriting their
-notes. That is how a changed prompt reaches history: `lane` is the record
-of what has been processed, so nothing else needs tracking.
+### What has already been done to an item
+
+**Three questions, three fields.** `lane` is where an item sits, `read` is
+whether you have looked at it, and `stages` is what has been *done* to it.
+Collapsing the third into the first was a real bug: marking a memo `done`
+because a workflow consumed it pulled 22 memos out of the searchable
+library. A memo that became a class note is still a memo. Items stay in
+`library` for ever; only `stages` changes.
+
+A `stage` op folds into `item["stages"][<name>]`:
+
+```json
+{"stage": "class-note", "status": "ok", "prompt_version": "6c09b626",
+ "model": "Qwen2.5-32B-Instruct-4bit", "run": "…",
+ "output": "tango:class/2023-10-13.md", "ts": "…"}
+```
+
+Failures are recorded too, and deliberately: *"class-note tried this and
+refused it"* is a different state from *"class-note has not looked at
+this"*, and only the first says a prompt needs work. Re-running replaces
+the folded entry while every attempt stays in the journal behind it.
+`/status` aggregates it as `stages: {class-note: {ok: 22}}`, and a
+`rejected` or `failed` anywhere sets `needs_attention` — nothing else in
+the system would ever mention it.
+
+**`prompt_version` is derived, never declared** — sha256 of the skill
+body, first 8 hex. A hand-maintained version goes stale the first time
+someone edits a prompt and forgets to bump it, and a stale version is
+worse than none because it asserts that old output is current.
+
+That makes selection automatic: a workflow runs on items whose recorded
+version for it differs from the current one. **Edit a prompt and the
+affected items re-select on their own.** `--redo` is only needed to re-run
+at the *same* prompt. Overwrite is likewise derived — a group is
+overwritten only where this workflow already produced something for it, so
+a fresh group can never clobber a note that arrived another way.
+
+Items processed before stages existed carry `prompt_version: "unknown"`,
+which differs from any real version, so they re-select on the next pass.
+That is the truthful record rather than a convenient one.
 
 ### Writing into a vault
 

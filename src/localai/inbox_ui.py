@@ -104,6 +104,13 @@ INBOX_HTML = """<!DOCTYPE html>
             font-variant-numeric: tabular-nums; }
   .c-prev { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
             max-width: 0; }
+  .c-stage { width: 1%; white-space: nowrap; }
+  .stage { display: inline-block; padding: 0 5px; border-radius: 3px;
+           font-size: 10px; background: #8882; color: #888; margin-left: 4px; }
+  .stage.ok { background: #5fb36426; color: #4a8f50; }
+  .stage.rejected, .stage.failed { background: #d9534f26; color: #d9534f; }
+  .stages-detail { font-size: 12px; color: #888; margin: 6px 0; }
+  .stages-detail code { font-size: 11px; }
   table.lib tr.x td { padding: 0 0 10px; }
 </style>
 </head>
@@ -268,12 +275,22 @@ const SRC_GLYPH = {skill: "✱", memo: "◉", agent: "▷"};
 const SRC_TITLE = {skill: "produced by a skill", memo: "ingested from outside",
                    agent: "proposed by an agent"};
 
-// An ingested memo's `ts` is when the ingest ran, which for a backfill is
-// the same minute for all 110 of them — useless for telling a 2021 memo
-// from this morning's. `meta.source_mtime` is when the recording was
-// actually made, so that is the date shown and sorted on when present.
+// When the item happened.
+//
+// Not `ts` — for a backfill that is the same minute for all 110 of them.
+// And not `source_mtime` either, which is the trap: the drop-folder mtime
+// is when iCloud materialised the file, so recordings spanning two years
+// all carry the day they happened to sync. Voice Memos puts the real time
+// in the filename, which is why the workflow runner groups on it — and
+// why this must agree, or the same memo reads as 2025 here and 2023 in
+// the class note made from it.
+const NAME_TS = /(\\d{4})(\\d{2})(\\d{2})[ _-](\\d{2})(\\d{2})(\\d{2})/;
+
 function whenOf(i) {
-  return (i.meta || {}).source_mtime || i.ts;
+  const meta = i.meta || {};
+  const m = NAME_TS.exec(meta.source || "");
+  if (m) return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`;
+  return meta.source_mtime || i.ts;
 }
 
 function shortDate(ts) {
@@ -281,6 +298,33 @@ function shortDate(ts) {
   const p = n => String(n).padStart(2, "0");
   return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${String(d.getFullYear()).slice(2)} ` +
          `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// What has already been done to this item. `lane` cannot answer it: a
+// memo a workflow consumed stays in `library`, because it is still a memo
+// you may want to search.
+function stageChips(i) {
+  const st = i.stages || {};
+  return Object.keys(st).sort().map(name =>
+    `<span class="stage ${esc(st[name].status)}" title="${esc(name)}: ` +
+    `${esc(st[name].status)}${st[name].output ? " → " + esc(st[name].output) : ""}">` +
+    `${esc(name)}</span>`).join("");
+}
+
+function stagesDetail(i) {
+  const st = i.stages || {};
+  const names = Object.keys(st).sort();
+  if (!names.length) return "";
+  return `<div class="stages-detail">` + names.map(n => {
+    const r = st[n];
+    const bits = [`<span class="stage ${esc(r.status)}">${esc(n)}</span>`];
+    if (r.output) bits.push(`→ <code>${esc(r.output)}</code>`);
+    if (r.prompt_version) bits.push(`prompt <code>${esc(r.prompt_version)}</code>`);
+    if (r.model) bits.push(esc(r.model));
+    if (r.ts) bits.push(new Date(r.ts).toLocaleString());
+    if (r.detail) bits.push(`— ${esc(r.detail)}`);
+    return bits.join(" · ");
+  }).join("<br>") + `</div>`;
 }
 
 function previewText(i) {
@@ -305,11 +349,12 @@ function tableHtml(items) {
       `<td class="c-skill">${esc(i.skill)}</td>` +
       `<td class="c-when" title="added ${shortDate(i.ts)}">` +
       `${shortDate(whenOf(i))}</td>` +
-      `<td class="c-prev">${esc(previewText(i).slice(0, 200))}</td></tr>`;
+      `<td class="c-prev">${esc(previewText(i).slice(0, 200))}</td>` +
+      `<td class="c-stage">${stageChips(i)}</td></tr>`;
     // stopPropagation on the expanded cell: its buttons must not also
     // collapse the row out from under the click that hit them.
     return row + (EXPANDED.has(i.id)
-      ? `<tr class="x"><td colspan="5" onclick="event.stopPropagation()">` +
+      ? `<tr class="x"><td colspan="6" onclick="event.stopPropagation()">` +
         `${cardHtml(i)}</td></tr>`
       : "");
   }).join("") + `</table>`;
@@ -339,6 +384,7 @@ function cardHtml(i) {
         <span>${when}</span>
         ${i.transcript ? `<span>„${esc(i.transcript)}”</span>` : ""}
       </div>
+      ${stagesDetail(i)}
       ${i.snippet ? `<details class="snippet"${OPEN.has(i.id) ? " open" : ""} ontoggle="toggleSnip('${i.id}', this.open)"><summary>source snippet (${i.snippet.length} chars)</summary><blockquote>${esc(i.snippet)}</blockquote></details>` : ""}
       ${body}
       <div class="actions">
@@ -484,6 +530,20 @@ async function loadStatus() {
   for (const lane of ["running", "review", "failed"])
     if (lanes[lane]) inboxBits.push(`<b>${lanes[lane]}</b> ${lane}`);
   parts.push(grp("inbox", inboxBits.join(" · ")));
+
+  // What has been done to the library. Lane counts cannot say: an item a
+  // workflow consumed stays in `library`.
+  const stages = STATUS.inbox.stages || {};
+  const names = Object.keys(stages).sort();
+  if (names.length) {
+    const bad = names.some(n => stages[n].rejected || stages[n].failed);
+    parts.push(grp("processed", names.map(n => {
+      const s = stages[n];
+      const counts = ["ok", "rejected", "failed"]
+        .filter(k => s[k]).map(k => `${s[k]} ${k}`).join(" · ");
+      return `<b>${esc(n)}</b> ${counts}`;
+    }).join(" — "), bad));
+  }
 
   if (p.installed) {
     const bad = p.last_exit !== 0;

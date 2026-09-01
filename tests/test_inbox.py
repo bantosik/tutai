@@ -215,3 +215,83 @@ def test_absent_hash_and_meta_are_not_written(tmp_path: Path) -> None:
     item = _add(store)
     assert "content_hash" not in item
     assert "meta" not in item
+
+
+# ── stage records: what has already been done to an item ─────────────────
+
+def test_a_stage_record_says_what_ran_and_what_it_produced(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    assert store.record_stage(item_id, stage="class-note", status="ok",
+                              prompt_version="a1b2c3d4", model="qwen",
+                              output="tango:class/2023-10-13.md", run="r1")
+    rec = store.items()[0]["stages"]["class-note"]
+    assert rec["status"] == "ok"
+    assert rec["prompt_version"] == "a1b2c3d4"
+    assert rec["output"] == "tango:class/2023-10-13.md"
+    assert rec["ts"]
+
+
+def test_a_stage_does_not_move_the_item_out_of_its_lane(tmp_path: Path) -> None:
+    # The bug this exists to prevent: marking a memo `done` because a
+    # workflow consumed it took 22 memos out of the searchable library. A
+    # memo that became a class note is still a memo.
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    store.record_stage(item_id, stage="class-note", status="ok")
+    assert store.items()[0]["lane"] == "library"
+
+
+def test_failures_are_recorded_too(tmp_path: Path) -> None:
+    # "class-note tried this and refused it" is a different state from
+    # "class-note has not looked at this", and only the first says a
+    # prompt needs work.
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    store.record_stage(item_id, stage="class-note", status="rejected",
+                       detail="reject pattern [Ѐ-ӿ]")
+    rec = store.items()[0]["stages"]["class-note"]
+    assert rec["status"] == "rejected"
+    assert "Ѐ-ӿ" in rec["detail"]
+
+
+def test_rerunning_a_stage_replaces_its_entry(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    store.record_stage(item_id, stage="class-note", status="rejected")
+    store.record_stage(item_id, stage="class-note", status="ok", prompt_version="v2")
+    stages = store.items()[0]["stages"]
+    assert stages["class-note"]["status"] == "ok"
+    assert stages["class-note"]["prompt_version"] == "v2"
+    # Every attempt is still in the journal behind the folded view.
+    raw = (tmp_path / "inbox.jsonl").read_text()
+    assert raw.count('"op": "stage"') == 2
+
+
+def test_stages_from_different_workflows_coexist(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    store.record_stage(item_id, stage="class-note", status="ok")
+    store.record_stage(item_id, stage="concept-extract", status="ok")
+    assert sorted(store.items()[0]["stages"]) == ["class-note", "concept-extract"]
+
+
+def test_an_unknown_status_is_refused(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    item_id = _add(store)["id"]
+    assert store.record_stage(item_id, stage="class-note", status="maybe") is False
+    assert store.items()[0]["stages"] == {}
+
+
+def test_a_stage_on_an_unknown_item_is_refused(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    assert store.record_stage("nope", stage="class-note", status="ok") is False
+
+
+def test_items_without_stages_read_as_empty(tmp_path: Path) -> None:
+    store = _write_legacy(
+        tmp_path,
+        {"op": "add", "id": "abc", "ts": "2026-07-22T10:00:00+00:00",
+         "skill": "s", "response": "r", "status": "new"},
+    )
+    assert store.items()[0]["stages"] == {}

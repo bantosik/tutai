@@ -15,7 +15,18 @@ line is an op:
      "lane": "library", "read": false}
     {"op": "update", "id": "...", "ts": "...", "lane": "triage",
      "read": true}             # only the fields being changed
+    {"op": "stage",  "id": "...", "ts": "...", "stage": "class-note",
+     "status": "ok", "prompt_version": "a1b2c3d4", "model": "...",
+     "run": "...", "output": "tango:class/2023-10-13.md"}
     {"op": "delete", "id": "...", "ts": "..."}
+
+Three questions, three fields. `lane` says where the item sits, `read`
+says whether the user has looked at it, and `stages` says what has
+already been *done* to it. Collapsing the third into the first is the
+mistake that produced this note: marking a memo `done` because a workflow
+consumed it took it out of the library, where it belonged — a memo that
+has been turned into a class note is still a memo, still searchable, for
+ever. `lane` is position, not history.
 
 Two fields, not one. `lane` says where the item sits in the machine;
 `read` says whether the user has looked at it. The pre-lane `status`
@@ -85,6 +96,13 @@ VALID_LANES = (
 #   agent  proposed by a run rather than asked for by a person
 VALID_SOURCES = ("skill", "memo", "agent")
 
+# What a stage record may carry. `prompt_version` is derived from the
+# prompt text rather than declared, so it cannot go stale: change the
+# prompt and the version changes with it, which is what makes "which
+# items predate this prompt" answerable at all.
+_STAGE_FIELDS = ("ts", "run", "status", "prompt_version", "model", "output", "detail")
+VALID_STAGE_STATUSES = ("ok", "rejected", "failed")
+
 # Pre-lane items carry only `status`. Everything the old inbox held was
 # durable skill output, so every legacy status maps to `library`; the
 # seen/unseen half of what `status` meant becomes `read`.
@@ -109,6 +127,7 @@ def _with_lane(item: dict[str, Any]) -> dict[str, Any]:
     `status` says "done".
     """
     item.setdefault("source", "skill")
+    item.setdefault("stages", {})
     if "lane" in item and "read" in item:
         return item
     lane, read = _LEGACY_STATUS_LANE.get(
@@ -193,6 +212,41 @@ class InboxStore:
         self._append(item)
         return item
 
+    def record_stage(
+        self,
+        item_id: str,
+        *,
+        stage: str,
+        status: str,
+        run: str | None = None,
+        prompt_version: str | None = None,
+        model: str | None = None,
+        output: str | None = None,
+        detail: str | None = None,
+    ) -> bool:
+        """Record that a stage ran against this item.
+
+        Failures are recorded too, and deliberately: "class-note tried
+        this and refused it" is a different state from "class-note has
+        not looked at this", and only the first tells you a prompt needs
+        work. Re-running a stage overwrites its entry in the folded view
+        while leaving every attempt in the journal.
+        """
+        if not stage or status not in VALID_STAGE_STATUSES:
+            return False
+        if item_id not in {i["id"] for i in self.items()}:
+            return False
+        rec: dict[str, Any] = {
+            "op": "stage", "id": item_id, "ts": _now_iso(),
+            "stage": stage, "status": status,
+        }
+        for key, value in (("run", run), ("prompt_version", prompt_version),
+                           ("model", model), ("output", output), ("detail", detail)):
+            if value:
+                rec[key] = value
+        self._append(rec)
+        return True
+
     def find_by_content_hash(self, content_hash: str) -> dict[str, Any] | None:
         """The existing item for this content, if any. Ingest uses it so a
         lost stage ledger re-ingests nothing: the ledger is the fast path,
@@ -272,6 +326,14 @@ class InboxStore:
                 folded[item_id].update(
                     {k: rec[k] for k in _MUTABLE_FIELDS if k in rec}
                 )
+            elif op == "stage" and item_id in folded:
+                stage = rec.get("stage")
+                if stage:
+                    # Newest run of a stage is the current truth; every
+                    # attempt stays in the journal behind it.
+                    folded[item_id].setdefault("stages", {})[str(stage)] = {
+                        k: rec[k] for k in _STAGE_FIELDS if k in rec
+                    }
             elif op == "delete":
                 folded.pop(item_id, None)
         return sorted(

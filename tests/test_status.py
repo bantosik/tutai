@@ -165,7 +165,8 @@ def test_snapshot_counts_lanes_and_unread(monkeypatch) -> None:
         {"lane": "library", "read": False},
         {"lane": "triage", "read": False},
     ]))
-    assert got["inbox"] == {"lanes": {"library": 2, "triage": 1}, "unread": 2, "total": 3}
+    assert got["inbox"] == {"lanes": {"library": 2, "triage": 1}, "unread": 2,
+                            "total": 3, "stages": {}}
 
 
 def test_needs_attention_is_triage_or_failure(monkeypatch) -> None:
@@ -203,3 +204,38 @@ def test_snapshot_survives_a_broken_inbox(monkeypatch) -> None:
             raise OSError("journal unreadable")
 
     assert snapshot(Broken())["inbox"]["total"] == 0
+
+
+def test_stage_coverage_is_counted_per_stage_and_status(monkeypatch) -> None:
+    # Lane counts cannot answer "what has been done to the library": an
+    # item a workflow consumed stays in `library`, because it is still
+    # durable content.
+    monkeypatch.setattr(
+        "localai.status.pipeline_status",
+        lambda *a, **k: {"installed": False, "last_exit": None, "dead_letter": []},
+    )
+    got = snapshot(_StubInbox([
+        {"lane": "library", "read": True,
+         "stages": {"class-note": {"status": "ok"}}},
+        {"lane": "library", "read": True,
+         "stages": {"class-note": {"status": "ok"}}},
+        {"lane": "library", "read": True,
+         "stages": {"class-note": {"status": "rejected"}}},
+        {"lane": "library", "read": True},
+    ]))
+    assert got["inbox"]["stages"] == {"class-note": {"ok": 2, "rejected": 1}}
+
+
+def test_a_refused_stage_needs_attention(monkeypatch) -> None:
+    # A prompt that refused its own output is something only this would
+    # ever mention.
+    monkeypatch.setattr(
+        "localai.status.pipeline_status",
+        lambda *a, **k: {"installed": False, "last_exit": None, "dead_letter": []},
+    )
+    ok = _StubInbox([{"lane": "library", "read": True,
+                      "stages": {"class-note": {"status": "ok"}}}])
+    bad = _StubInbox([{"lane": "library", "read": True,
+                       "stages": {"class-note": {"status": "rejected"}}}])
+    assert snapshot(ok)["needs_attention"] is False
+    assert snapshot(bad)["needs_attention"] is True

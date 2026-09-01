@@ -196,6 +196,10 @@ def snapshot(inbox: Any) -> dict[str, Any]:
     """The whole picture. `inbox` is an InboxStore (duck-typed so tests
     can pass a stub)."""
     lanes: dict[str, int] = {}
+    # {stage: {status: count}} — what has actually been done to the
+    # library, which lane counts cannot answer: an item that a workflow
+    # consumed stays in `library`, because it is still durable content.
+    stages: dict[str, dict[str, int]] = {}
     unread = 0
     try:
         for item in inbox.items():
@@ -203,6 +207,11 @@ def snapshot(inbox: Any) -> dict[str, Any]:
             lanes[lane] = lanes.get(lane, 0) + 1
             if not item.get("read"):
                 unread += 1
+            for name, rec in (item.get("stages") or {}).items():
+                status = str(rec.get("status", "?"))
+                stages.setdefault(str(name), {})[status] = (
+                    stages.setdefault(str(name), {}).get(status, 0) + 1
+                )
     except Exception:
         logger.exception("inbox fold failed while building status")
     pipeline = pipeline_status()
@@ -211,11 +220,15 @@ def snapshot(inbox: Any) -> dict[str, Any]:
     needs_attention = bool(
         lanes.get("triage")
         or lanes.get("failed")
+        # A stage that refused its input is a prompt that needs work, and
+        # nothing else in the system would ever mention it.
+        or any(st.get("rejected") or st.get("failed") for st in stages.values())
         or pipeline["dead_letter"]
         or (pipeline["last_exit"] not in (None, 0))
     )
     return {
-        "inbox": {"lanes": lanes, "unread": unread, "total": sum(lanes.values())},
+        "inbox": {"lanes": lanes, "unread": unread, "total": sum(lanes.values()),
+                  "stages": stages},
         "pipeline": pipeline,
         "needs_attention": needs_attention,
     }

@@ -154,3 +154,45 @@ def test_a_malformed_pattern_is_reported_not_silently_skipped() -> None:
     # A check that quietly stopped checking is worse than no check.
     from localai.workflows import rejected_by
     assert rejected_by("text", ["[unclosed"]) is None  # reported via log, not a match
+
+
+# ── knowing what has already been done ───────────────────────────────────
+
+def test_prompt_version_is_derived_from_the_prompt() -> None:
+    # Not declared: a hand-maintained version goes stale the first time
+    # someone edits a prompt and forgets to bump it, and a stale version
+    # asserts that old output is current.
+    from localai.workflows import prompt_version
+    a = prompt_version("write a class note")
+    assert a == prompt_version("write a class note")
+    assert a != prompt_version("write a class note, in Polish")
+    assert len(a) == 8
+
+
+def test_an_item_is_current_only_at_the_recorded_prompt() -> None:
+    from localai.workflows import stage_is_current
+    at_v1 = {"stages": {"class-note": {"prompt_version": "v1", "status": "ok"}}}
+    assert stage_is_current(at_v1, "class-note", "v1") is True
+    # Change the prompt and it re-selects on its own — no flag needed.
+    assert stage_is_current(at_v1, "class-note", "v2") is False
+
+
+def test_a_never_run_stage_is_not_current() -> None:
+    from localai.workflows import stage_is_current
+    assert stage_is_current({"stages": {}}, "class-note", "v1") is False
+    assert stage_is_current({}, "class-note", "v1") is False
+
+
+def test_a_recorded_failure_counts_as_having_run() -> None:
+    # Re-running a prompt that just refused this input, unchanged, would
+    # refuse it again. Change the prompt and it becomes eligible.
+    from localai.workflows import stage_is_current
+    item = {"stages": {"class-note": {"prompt_version": "v1", "status": "rejected"}}}
+    assert stage_is_current(item, "class-note", "v1") is True
+    assert stage_is_current(item, "class-note", "v2") is False
+
+
+def test_another_workflows_record_does_not_count() -> None:
+    from localai.workflows import stage_is_current
+    item = {"stages": {"concept-extract": {"prompt_version": "v1"}}}
+    assert stage_is_current(item, "class-note", "v1") is False

@@ -19,6 +19,8 @@ import subprocess
 
 import pytest
 
+from pathlib import Path
+
 from localai.inbox_ui import INBOX_HTML
 from localai.registers_ui import REGISTERS_HTML
 
@@ -51,3 +53,31 @@ def test_embedded_javascript_parses(name: str, tmp_path) -> None:
             capture_output=True, text=True, timeout=30.0, check=False,
         )
         assert cp.returncode == 0, f"{name} block {n} does not parse:\n{cp.stderr}"
+
+
+# ── the Python side of the same problem ──────────────────────────────────
+
+SOURCES = [Path(__file__).parent.parent / "src" / "localai" / f
+           for f in ("inbox_ui.py", "registers_ui.py")]
+
+
+@pytest.mark.parametrize("path", SOURCES, ids=lambda p: p.name)
+def test_no_invalid_escape_sequences(path) -> None:
+    """A regex written into a non-raw Python string is a trap in both
+    directions.
+
+    `\\d` is not a Python escape, so Python warns and leaves it — the JS
+    ends up correct, which is why it survives review. `\\s` inside a JS
+    string literal is worse: it becomes a real newline and the whole
+    script block stops parsing.
+
+    `make check` cannot catch either on its own, because a cached .pyc
+    suppresses SyntaxWarning on every import after the first — so this
+    compiles from source, where the warning always fires.
+    """
+    import warnings
+
+    source = path.read_text(encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SyntaxWarning)
+        compile(source, str(path), "exec")

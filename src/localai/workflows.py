@@ -28,9 +28,11 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import re
 import sys
+import uuid
 from typing import Any
 
 import httpx
@@ -220,6 +222,29 @@ def render_memos(group: list[dict[str, Any]]) -> str:
     return "\n\n".join(parts)
 
 
+def prompt_version(body: str) -> str:
+    """A version for a prompt, derived from the prompt.
+
+    Not declared: a hand-maintained version number goes stale the first
+    time someone edits a prompt and forgets to bump it, and a stale
+    version is worse than none — it asserts that old output is current.
+    Deriving it means "which items predate this prompt" is always
+    answerable and always right.
+    """
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:8]
+
+
+def stage_is_current(item: dict[str, Any], stage: str, version: str) -> bool:
+    """True when this stage has already run on this item at this prompt.
+
+    A recorded failure counts as "has run": re-running a prompt that just
+    refused this input, unchanged, would refuse it again. Change the
+    prompt and the version changes, and it becomes eligible on its own.
+    """
+    rec = (item.get("stages") or {}).get(stage)
+    return bool(rec) and rec.get("prompt_version") == version
+
+
 def render_prompt(body: str, *, date: str, memos: str) -> str:
     """Substitute every placeholder a workflow body may use.
 
@@ -288,12 +313,19 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
                  skill: Skill, *, dry_run: bool, limit: int,
                  redo: bool = False) -> int:
     """Run one vault workflow over that vault's un-processed items."""
-    # `lane` is the record of what has been processed: library = not yet,
-    # done = a workflow consumed it. `redo` reruns over what was already
-    # done, which is how a changed prompt gets applied to history.
-    want = "done" if redo else "library"
-    items = [i for i in store.items()
-             if i.get("vault") == vault.name and i.get("lane") == want]
+    version = prompt_version(skill.body)
+    # Selection is by stage record, not by lane. An item stays in
+    # `library` for ever — it is durable content, and a memo that became a
+    # class note is still a memo you may want to search. What changes is
+    # its `stages`, which is the record of what has been done to it.
+    #
+    # A changed prompt therefore re-selects on its own: the derived
+    # version stops matching and the item becomes eligible again. `redo`
+    # is only needed to re-run at the *same* prompt.
+    candidates = [i for i in store.items()
+                  if i.get("vault") == vault.name and i.get("lane") == "library"]
+    items = [i for i in candidates
+             if redo or not stage_is_current(i, skill.name, version)]
     groups = group_by_session(items)
     if len(groups) > limit:
         log("info", "backlog_capped", deferred=len(groups) - limit)
@@ -303,6 +335,7 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
 
     written = 0
     used: set[str] = set()
+    model = skill.backend or config.models.llm_remote_model
     for group in groups:
         date = _when(group[0])[:10]
         rel = str(skill.dispatch.get("path") or "{date}.md").format(date=date)
@@ -321,9 +354,16 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
             rel = f"{stem}-{n}{dot}{ext}"
         used.add(rel)
         prompt = render_prompt(skill.body, date=date, memos=render_memos(group))
+        # Overwrite only where this workflow has produced something for
+        # these items before. A fresh group must never clobber a note that
+        # arrived some other way.
+        prior = any((i.get("stages") or {}).get(skill.name, {}).get("status") == "ok"
+                    for i in group)
         if dry_run:
-            log("info", "would_write", path=rel, memos=len(group), date=date)
+            log("info", "would_write", path=rel, memos=len(group), date=date,
+                overwrite=prior, prompt_version=version)
             continue
+        run_id = uuid.uuid4().hex[:12]
         reject = [str(p) for p in (skill.dispatch.get("reject") or [])]
         content = _strip_fence(_llm(config, skill, prompt))
         tripped = rejected_by(content, reject)
@@ -336,18 +376,32 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig,
         if tripped:
             log("warn", "rejected", path=rel, pattern=tripped,
                 detail="not written; the items stay unprocessed for a later pass")
+            for item in group:
+                store.record_stage(item["id"], stage=skill.name, status="rejected",
+                                   run=run_id, prompt_version=version, model=model,
+                                   detail=f"reject pattern {tripped}")
             continue
         try:
             res = write_note(
                 vault_root=vault.resolved_path, rel_path=rel, content=content + "\n",
                 message=f"localai/{skill.name}: {date} ({len(group)} memos)",
-                overwrite=redo,
+                overwrite=prior or redo,
             )
         except VaultWriteError as exc:
             log("warn", "skipped", path=rel, error=str(exc))
+            for item in group:
+                store.record_stage(item["id"], stage=skill.name, status="failed",
+                                   run=run_id, prompt_version=version, model=model,
+                                   detail=str(exc)[:200])
             continue
         for item in group:
-            store.update(item["id"], lane="done")
+            store.record_stage(
+                item["id"], stage=skill.name, status="ok", run=run_id,
+                prompt_version=version, model=model,
+                # vault-qualified, because a path alone does not say which
+                # vault it is in and two vaults may hold the same one.
+                output=f"{vault.name}:{rel}",
+            )
         log("info", "wrote", path=rel, memos=len(group),
             committed=res.committed, sha=(res.sha or "")[:12],
             ungoverned=res.ungoverned)
@@ -363,8 +417,8 @@ def main() -> int:
                     help="cap per pass; the remainder is logged, not dropped")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--redo", action="store_true",
-                    help="rerun over items already processed, overwriting the "
-                         "notes — how a changed prompt reaches history")
+                    help="rerun even where the recorded prompt version already "
+                         "matches; a changed prompt re-selects on its own")
     args = ap.parse_args()
 
     config = load_config()
