@@ -2,6 +2,77 @@
 
 Future directions worth exploring. Not committed to a timeline.
 
+## Where the capture → note loop stands
+
+Working end to end, all of it manual by design (see CLAUDE.md > Workflows
+for why generation is never automatic):
+
+```
+iPhone → vmfetch → vmtranscribe → localai-ingest → inbox (library)
+                                                     ↓  localai-workflow triage
+                                                   vault + gate annotated
+                                                     ↓  localai-workflow propose
+                                                   offers annotated on the item
+                                                     ↓  localai-workflow <name>
+                                                   note in a vault, one commit per run
+```
+
+152 items · 22 through class-note · 6 through idea-note · 1 proposal in
+triage. Two vault workflows and one global one.
+
+## Next, in order
+
+**1. Schedule triage and propose.** The automatic part of the system
+still ends at ingest — both are run by hand. Both are *annotation*, which
+the invariant permits to auto-run: they create nothing and converge per
+item. A fourth stage in `vmpipeline.sh` next to `localai-ingest`, and a
+new memo arrives already carrying its offers. Small, and it is what makes
+the loop feel like a loop.
+
+**2. Run a workflow from the inbox.** Offers are visible; taking one still
+means typing a command. This is the "one click" the whole design is
+pointed at.
+
+**3. Durable runs.** (2) forces it: a click that waits 90 seconds on the
+32B is not a click. Needs `POST /workflows/run` returning immediately, the
+`running` lane, an owner and a deadline, and reclaim-on-startup for
+anything whose lease went stale — which is also the crash recovery
+LocalAI has never had.
+
+**4. Admission control.** Only once background work is real. Two classes,
+background at 1, interactive bypassing.
+
+## Known gaps
+
+- **The two doors into the inbox behave differently.** `/inbox/ingest`
+  computes a content hash and makes items routable; `/inbox/add` does
+  neither, so all 42 skill items have no hash, no triage, no proposals.
+  That is an artifact of build order, not a decision. The `uid` that would
+  link a skill item to its own utterance is still unpassed.
+- **The multi-offer path is untested by real data.** Two workflows come
+  out disjoint on this corpus (15 / 6 / 0 overlap). A third that overlaps
+  an existing one would exercise it — a reflection workflow would compete
+  with `class-note` on the tango memos that are really about
+  self-consciousness rather than technique.
+- **Three recordings are in the dead letter** past `MAX_ATTEMPTS`
+  (`moov atom not found`). Nothing will ever retry them; `/status` is the
+  only thing that mentions them.
+- **Review capacity is still unmeasured.** The original review's Q6 asked
+  the system to observe the user's throughput rather than assume it.
+  Stage records now make accept-without-edit measurable, and nothing
+  measures it yet.
+
+## Model choice for generation
+
+Qwen2.5-32B drifts out of Polish roughly once in fourteen long
+generations — caught by `reject:` now, but it costs a retry — and takes
+~90s per note. `propose-vault`'s analysis was weak enough to be worth
+re-running: it proposed a 6-memo cluster while rejecting others as "too
+few", and its numbers did not add up. `backend: haiku` on the generative
+workflows is one line each, seconds instead of minutes, and better
+Polish. The reason to hesitate is that these are personal recordings and
+local was the deliberate default.
+
 ## Wake-word on CoreML / ANE
 
 Replace the openWakeWord ONNX-runtime path (currently CPU) with a CoreML
