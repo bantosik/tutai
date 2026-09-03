@@ -177,6 +177,42 @@ block:
 - **Stop** → `.claude/hooks/fast-check.sh` — runs `scripts/check.sh`, silent
   unless something fails.
 
+## Concurrency in the menu app
+
+Spoken commands run concurrently, bounded by
+`pipeline.MAX_CONCURRENT_COMMANDS` (4). They used to serialise completely:
+a lock was held across the whole of `process_command` — STT, classification
+and dispatch together — so every command waited for every other regardless
+of whether they shared anything.
+
+The cost was measurable in `events.jsonl`. `"Run Whatsapp"` did 673ms of
+work (488ms STT, **0ms** classification via the regex shortcut, 185ms
+osascript) and waited **29.5 seconds** for its STT to start, behind an
+`explain-snippet` whose 32B generation it shared no resource with.
+
+What actually needs serialising is narrow, and now that is all that is:
+
+- **In-process models.** `SpeechToText` and `LLMInference` are not
+  thread-safe. `_model_guard()` takes `_model_lock` only when
+  `server_url` is unset; in server mode both are stateless HTTP shims and
+  the guard is a `nullcontext`.
+- **The register machine.** `_dispatch_register` is the one dispatch that
+  touches shared mutable pipeline state — `_register_last`, and the
+  read-modify-write an APL performs over the register file. It takes
+  `_register_lock`, against other register ops only.
+
+Everything else — `open_app`, note, dictation, `kind: llm` skills — shares
+nothing and no longer waits. Inputs were already protected independently:
+the wake-time clipboard/selection snapshot means a command in flight
+cannot be contaminated by what a later one copies. Outputs are not
+ordered: two clipboard-writing skills finishing together race, and the
+last writer wins — which is what happened before too, just in speech
+order rather than completion order.
+
+`tests/test_pipeline_concurrency.py` pins both directions from one
+fixture: concurrent in server mode, serialised in local mode. A
+regression to whole-command locking fails the first.
+
 ## Logs
 
 | File                              | What's there |

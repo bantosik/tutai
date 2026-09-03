@@ -40,7 +40,10 @@ anything whose lease went stale — which is also the crash recovery
 LocalAI has never had.
 
 **4. Admission control.** Only once background work is real. Two classes,
-background at 1, interactive bypassing.
+background at 1, interactive bypassing. Foreground commands are already
+concurrent and bounded (see CLAUDE.md > Concurrency in the menu app);
+what is missing is the *background* class, so a triage pass cannot slow a
+spoken command.
 
 ## Known gaps
 

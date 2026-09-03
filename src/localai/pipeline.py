@@ -10,6 +10,7 @@ doesn't branch.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import re
@@ -91,6 +92,20 @@ from localai.wake_listener import TriggerMatch
 logger = logging.getLogger(__name__)
 
 StatusCallback = Callable[[str], None]
+
+# How many spoken commands may be in flight at once.
+#
+# It used to be one, by way of a lock held across the whole of
+# process_command — STT, classification and dispatch together. That
+# serialised commands that contend for nothing: "Run Whatsapp" (488ms of
+# STT, a regex classification costing 0ms, and 185ms of osascript) once
+# waited 29.5 seconds behind an explain-snippet, having shared no resource
+# with it at all.
+#
+# Four rather than unbounded: a person speaks a handful of commands at
+# once at most, and an unbounded count would let a burst open more
+# concurrent generations than the inference server will schedule anyway.
+MAX_CONCURRENT_COMMANDS = 4
 
 
 # ─── Remote shims (used when LOCALAI_SERVER is set) ──────────────────────
@@ -397,7 +412,16 @@ class Pipeline:
         else:
             self.stt = SpeechToText(config.models)
             self.llm = LLMInference(config.models)
-        self._lock = threading.Lock()
+        # Serialises *in-process* model use only. In server mode `stt` and
+        # `llm` are stateless HTTP shims and there is nothing here to
+        # protect, so this is not taken at all.
+        self._model_lock = threading.Lock()
+        # The register machine is the one piece of shared mutable state a
+        # dispatch touches: `_register_last`, and the read-modify-write of
+        # an APL over the register file.
+        self._register_lock = threading.Lock()
+        # Admission, not mutual exclusion — see MAX_CONCURRENT_COMMANDS.
+        self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_COMMANDS)
         self._loading_complete = threading.Event()
         self._datalog = data_logger or NullLogger()
         # Skill registry — owns the trigger table and the file watcher.
@@ -557,6 +581,12 @@ class Pipeline:
         if on_status:
             on_status("Ready")
 
+    def _model_guard(self):
+        """Hold the model lock only when there is an in-process model to
+        protect. Whisper and llama-cpp are not thread-safe; the HTTP shims
+        that replace them in server mode are stateless."""
+        return self._model_lock if not self.server_url else contextlib.nullcontext()
+
     def process_command(
         self,
         audio: np.ndarray,
@@ -583,7 +613,7 @@ class Pipeline:
         something new while an earlier command is still in STT/classify
         can't contaminate that command. None (ad-hoc callers) = live reads.
         """
-        with self._lock:
+        with self._slots:
             phases = Phases("dispatch")
 
             if len(audio) == 0:
@@ -597,7 +627,7 @@ class Pipeline:
 
             stt_t0 = time.monotonic()
             try:
-                with phases.step("stt"):
+                with phases.step("stt"), self._model_guard():
                     text = self.stt.transcribe(audio)
             except Exception:
                 logger.exception("Transcription failed")
@@ -633,7 +663,7 @@ class Pipeline:
 
             intent_t0 = time.monotonic()
             try:
-                with phases.step("intent"):
+                with phases.step("intent"), self._model_guard():
                     intent_data, intent_path = self._classify_intent_with_path(text)
             except Exception:
                 logger.exception("Intent classification failed")
@@ -855,75 +885,82 @@ class Pipeline:
         register file and the clipboard. APL renders the code register as
         a prompt and calls /llm — same server path as kind:llm skills.
         Every op lands in events.jsonl as `register:<OPCODE>`.
+
+        Serialised against other register ops, and only against those.
+        This is the one dispatch that touches shared mutable pipeline
+        state — `_register_last`, and the read-modify-write an APL performs
+        over the register file — and it is why the old whole-command lock
+        existed. Nothing else needs it.
         """
-        from localai.cli_dispatch import _notify
+        with self._register_lock:
+            from localai.cli_dispatch import _notify
 
-        op = intent_data.get("register_op")
-        intent_label = f"register:{op.op}" if op is not None else "register:ERR"
-        dispatch_t0 = time.monotonic()
+            op = intent_data.get("register_op")
+            intent_label = f"register:{op.op}" if op is not None else "register:ERR"
+            dispatch_t0 = time.monotonic()
 
-        error = intent_data.get("register_error")
-        if error or op is None:
-            error = error or "nierozpoznana komenda rejestrów"
-            _notify("LocalAI: rejestry", error)
-            phases.finish()
+            error = intent_data.get("register_error")
+            if error or op is None:
+                error = error or "nierozpoznana komenda rejestrów"
+                _notify("LocalAI: rejestry", error)
+                phases.finish()
+                self._datalog.dispatch(
+                    uid=uid, intent=intent_label, ok=False, result=error,
+                    duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+                )
+                _play_sound_async(self.config.feedback.sound_error)
+                if on_status:
+                    on_status("Error: register")
+                return
+
+            if on_status:
+                on_status(f"Register {op.op}...")
+
+            ctx = ExecContext(
+                clipboard_read=_pbpaste,
+                clipboard_write=_pbcopy,
+                paste=_paste_at_cursor,
+                llm=self._register_llm,
+                skill_body=self._skill_body,
+                last=self._register_last,
+            )
+            try:
+                with phases.step("dispatch", intent=intent_label):
+                    status = execute_register_op(op, self.registers, ctx)
+            except RegisterError as exc:
+                _notify("LocalAI: rejestry", str(exc))
+                phases.finish()
+                self._datalog.dispatch(
+                    uid=uid, intent=intent_label, ok=False, result=str(exc),
+                    duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+                )
+                _play_sound_async(self.config.feedback.sound_error)
+                if on_status:
+                    on_status("Error: register")
+                return
+            except Exception as exc:
+                logger.exception("Register dispatch failed")
+                _notify("LocalAI: action failed", str(exc))
+                phases.finish()
+                self._datalog.dispatch(
+                    uid=uid, intent=intent_label, ok=False, result=str(exc),
+                    duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
+                )
+                _play_sound_async(self.config.feedback.sound_error)
+                if on_status:
+                    on_status("Error: register")
+                return
+
+            self._register_last = ctx.last
+            _notify("LocalAI: rejestry", status[:200])
             self._datalog.dispatch(
-                uid=uid, intent=intent_label, ok=False, result=error,
+                uid=uid, intent=intent_label, ok=True, result=status,
                 duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
             )
-            _play_sound_async(self.config.feedback.sound_error)
-            if on_status:
-                on_status("Error: register")
-            return
-
-        if on_status:
-            on_status(f"Register {op.op}...")
-
-        ctx = ExecContext(
-            clipboard_read=_pbpaste,
-            clipboard_write=_pbcopy,
-            paste=_paste_at_cursor,
-            llm=self._register_llm,
-            skill_body=self._skill_body,
-            last=self._register_last,
-        )
-        try:
-            with phases.step("dispatch", intent=intent_label):
-                status = execute_register_op(op, self.registers, ctx)
-        except RegisterError as exc:
-            _notify("LocalAI: rejestry", str(exc))
             phases.finish()
-            self._datalog.dispatch(
-                uid=uid, intent=intent_label, ok=False, result=str(exc),
-                duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
-            )
-            _play_sound_async(self.config.feedback.sound_error)
+            _play_sound_async(self.config.feedback.sound_done)
             if on_status:
-                on_status("Error: register")
-            return
-        except Exception as exc:
-            logger.exception("Register dispatch failed")
-            _notify("LocalAI: action failed", str(exc))
-            phases.finish()
-            self._datalog.dispatch(
-                uid=uid, intent=intent_label, ok=False, result=str(exc),
-                duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
-            )
-            _play_sound_async(self.config.feedback.sound_error)
-            if on_status:
-                on_status("Error: register")
-            return
-
-        self._register_last = ctx.last
-        _notify("LocalAI: rejestry", status[:200])
-        self._datalog.dispatch(
-            uid=uid, intent=intent_label, ok=True, result=status,
-            duration_ms=(time.monotonic() - dispatch_t0) * 1000.0,
-        )
-        phases.finish()
-        _play_sound_async(self.config.feedback.sound_done)
-        if on_status:
-            on_status(f"Done: {op.op}")
+                on_status(f"Done: {op.op}")
 
     def _register_llm(self, prompt: str) -> str:
         """LLM callable for APL. Server mode only — same constraint as
