@@ -301,6 +301,14 @@ stop the registry from lying:
   not written one — and once a vault has, drop it from config rather than
   keeping a second copy to drift.
 
+**A `---` inside frontmatter used to truncate it silently.** The parser
+split on the string rather than on a delimiter *line*, so the first `---`
+anywhere in the block ended it — including one indented inside a YAML
+block scalar, which is an ordinary thing to want in a markdown template a
+skill declares. Nothing failed: the truncated text still parsed as YAML
+and the skill loaded with the key present and its value quietly empty.
+`class-note`'s `append:` was dropped exactly that way.
+
 `vault.md` splits the same way `SKILL.md` does: a `description:` in YAML
 frontmatter is the classifier-facing text, the body is for whoever writes
 in the vault. Without the split, note-naming conventions end up in the
@@ -534,6 +542,52 @@ in the page — which is the thing to watch when either changes.
 a row expand made a feature that exists invisible; in the dense library
 table the blue chip is clickable, and the detail view keeps a labelled
 button. An offer nobody can find is not an offer.
+
+**Elapsed time is shown while a run is in flight.** A class note took
+11m44s and the chip said only `running…`, which is indistinguishable from
+a freeze — and got reported as one.
+
+### `append:` — what the vault wants in the note but must not pay to write
+
+A class note ends with the raw transcript. Having the model emit it cost
+**10 of that run's 11m44s**: 3741 output tokens at 5.3 tok/s, of which
+841 characters were the note and 10,552 were the transcript retyped.
+
+Worse than slow, it was *wrong*. The copy came back different from the
+source — the model quietly dropped part of the tail — and that section
+exists precisely because it is the only faithful record of what was said.
+And at `max_tokens: 4000` a longer memo would have truncated it silently.
+
+So a workflow declares the text under `dispatch.append`, a template
+rendered with the same placeholders as the prompt and appended after
+generation. The vault still owns the format; code does the copying. The
+same idea-note run went from 152s to **52s**, and the transcript is now
+byte-identical to its source.
+
+Appended *after* the reject check, deliberately: `reject:` is a judgement
+on what the model produced, and running it over the source transcript
+would refuse a good note for its input.
+
+### Running a workflow the classifier declined
+
+`workflows.manual` in `config.yaml` names the workflows a person may
+start on any item, past the proposal. It exists because a classifier is
+wrong in both directions, and a wrong `no` made an item *unreachable*
+once the endpoint began refusing what was not proposed — `20260903
+121226` opens with the word *Pomysł* and `idea-note` declined it.
+
+It relaxes the proposal and nothing else. Selection falls back to
+`proposable`, which still enforces the lane, the workflow's declared
+source and gate, and the loop guard that stops a proposer consuming its
+own output — that one is in code, not config, for the same reason as
+before. The stage record says `run by hand; not proposed for this item`,
+because "a person overruled the classifier" is a different fact from "the
+classifier agreed", and the difference is what tells you a description
+needs work.
+
+The UI keeps them apart: an offer is a blue chip in the row, `run anyway`
+is a quiet row in the detail view. Overruling a classifier should not
+look like taking up its suggestion.
 
 The one gap worth naming: a crash *between* the vault write and the stage
 record leaves a note no item claims, and a re-run would derive a fresh

@@ -574,7 +574,8 @@ def _strip_fence(text: str) -> str:
 
 def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None,
                  skill: Skill, *, dry_run: bool, limit: int,
-                 redo: bool = False, only_item: str | None = None) -> int:
+                 redo: bool = False, only_item: str | None = None,
+                 override: bool = False) -> int:
     """Run one workflow. `vault` is None for a global one, which cannot
     write notes and must declare `output: inbox`.
 
@@ -585,6 +586,14 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
     is what the workflow's `group:` declares it operates on: clicking one
     memo from a tango class produces the note for the whole class, not a
     note about five minutes of it.
+
+    `override` is a person saying "run it anyway" about a workflow the
+    classifier declined. It relaxes the proposal and nothing else:
+    selection falls back to `proposable`, which still enforces the lane,
+    the declared source and gate, and the loop guard. The stage record
+    says it was chosen by hand, because "the classifier said no and a
+    person overruled it" is a different fact from "the classifier said
+    yes", and the difference is what tells you a description needs work.
     """
     version = prompt_version(skill.body)
     output_spec = str(skill.dispatch.get("output") or "vault")
@@ -601,7 +610,8 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
     # A changed prompt therefore re-selects on its own: the derived
     # version stops matching and the item becomes eligible again. `redo`
     # is only needed to re-run at the *same* prompt.
-    candidates = selectable(store.items(), skill, vault)
+    candidates = (proposable(store.items(), skill) if override
+                  else selectable(store.items(), skill, vault))
     if only_item is not None and not any(i["id"] == only_item for i in candidates):
         # Refused rather than run anyway. The item is not merely absent
         # from a queue — it was never offered this operation, and a
@@ -622,6 +632,7 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
 
     written = 0
     used: set[str] = set()
+    by_hand = "run by hand; not proposed for this item" if override else ""
     model = skill.backend or config.models.llm_remote_model
     template = str(skill.dispatch.get("path") or "{date}.md")
     for group in groups:
@@ -689,6 +700,26 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
                                    run=run_id, prompt_version=version, model=model,
                                    detail=f"reject pattern {tripped}")
             continue
+        # Text the workflow wants in the note but does not want *written*.
+        # A class note ends with the raw transcript, and having the model
+        # emit it cost 10 of one run's 11m44s: 3741 output tokens at
+        # 5.3 tok/s, of which 841 characters were the note and 10,552 were
+        # the transcript retyped. It also came out different — the model
+        # quietly dropped part of it — which is disqualifying for a
+        # section that exists to be the faithful record of what was said.
+        # And at max_tokens 4000 a longer memo would have truncated it.
+        #
+        # So the vault still owns the format (this is its own template,
+        # rendered with the same placeholders) and code does the copying.
+        # Appended after the reject check on purpose: `reject` is a
+        # judgement on what the model produced, and tripping it on the
+        # source transcript would refuse a good note for its input.
+        appendix = str(skill.dispatch.get("append") or "")
+        if appendix:
+            content = content.rstrip() + "\n\n" + render_prompt(
+                appendix, date=date, when=when, ident=ident,
+                memos=render_memos(group), vaults=render_vaults(config)).strip()
+
         if "inbox" in output_spec:
             # A proposal, not content. It lands in `triage` because that
             # is what the lane is for: an open decision that is the user's.
@@ -704,7 +735,7 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
             for item in group:
                 store.record_stage(item["id"], stage=skill.name, status="ok",
                                    run=run_id, prompt_version=version, model=model,
-                                   output=f"inbox:{proposal['id']}")
+                                   output=f"inbox:{proposal['id']}", detail=by_hand)
             log("info", "proposed", id=proposal["id"], from_items=len(group),
                 chars=len(content))
             written += 1
@@ -764,7 +795,7 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
                 prompt_version=version, model=model,
                 # vault-qualified, because a path alone does not say which
                 # vault it is in and two vaults may hold the same one.
-                output=f"{vault.name}:{rel}",
+                output=f"{vault.name}:{rel}", detail=by_hand,
             )
         log("info", "wrote", path=rel, memos=len(group),
             committed=res.committed, sha=(res.sha or "")[:12],

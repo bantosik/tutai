@@ -105,9 +105,18 @@ class _RunModels:
     """Enough of `_Models` for the workflow endpoints."""
 
     def __init__(self, config, items, skill=None) -> None:
+        from localai.config import WorkflowsConfig
+
         self.config = config
+        # Never inherit the developer's own workflows.manual: these tests
+        # are about the gate, and a machine that happens to allow a
+        # workflow by hand must not turn a refusal test green.
+        self.config.workflows = WorkflowsConfig()
         self.inbox = type("I", (), {"items": lambda _self: items})()
-        self.skills = type("S", (), {"get": lambda _self, n, vault=None: skill})()
+        self.skills = type("S", (), {
+            "get": lambda _self, n, vault=None: skill,
+            "workflows": lambda _self, vault=None: [],
+        })()
         from localai.runs import RunRegistry
         self.runs = RunRegistry()
 
@@ -127,6 +136,24 @@ def run_models(monkeypatch):
         return m
 
     return install
+
+
+def test_a_manual_workflow_may_be_run_past_the_proposal(client, run_models,
+                                                        monkeypatch) -> None:
+    """A classifier gets things wrong in both directions, and when it says
+    no the item becomes unreachable. `workflows.manual` names, in advance,
+    the workflows a person may start anyway."""
+    from localai.config import WorkflowsConfig
+
+    skill = type("K", (), {"name": "idea-note", "body": "b", "vault": None,
+                           "is_workflow": True, "dispatch": {}})()
+    m = run_models(_offered(**{"idea-note": {"proposed": False}}), skill=skill)
+    m.config.workflows = WorkflowsConfig(manual=["idea-note"])
+    m.skills.workflows = lambda vault=None: []
+
+    r = client.post("/workflows/run",
+                    json={"item_id": "x1", "workflow": "idea-note"})
+    assert r.status_code == 200, r.text
 
 
 def test_running_an_unproposed_workflow_is_refused(client, run_models) -> None:
@@ -183,4 +210,5 @@ def test_the_catalog_reports_each_workflows_current_prompt(client, run_models) -
     m.skills = type("S", (), {"workflows": lambda _s, vault=None: [skill] if vault is None else []})()
 
     got = client.get("/workflows/catalog").json()["workflows"]
-    assert got == {"w": {"vault": None, "prompt_version": prompt_version("prompt body")}}
+    assert got == {"w": {"vault": None, "manual": False,
+                         "prompt_version": prompt_version("prompt body")}}

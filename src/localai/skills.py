@@ -185,6 +185,16 @@ def required_permissions(dispatch: dict[str, Any]) -> set[str]:
 
 
 # Spec §3.1: kebab-case name regex.
+# The closing delimiter is a line that is *exactly* `---`. Splitting on the
+# string instead — `text.split("---", 2)`, which this used to do — truncates
+# the frontmatter at the first `---` anywhere inside it, including one
+# indented inside a block scalar. That is a markdown horizontal rule, which
+# is an ordinary thing to want in a template a skill declares; and the
+# failure is silent, because the truncated text still parses as YAML and the
+# skill loads with the key present and its value quietly empty.
+_FRONTMATTER = re.compile(r"---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n(.*)",
+                          re.DOTALL)
+
 _SPEC_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # Legacy snake_case (accepted by shim, warned).
 _LEGACY_NAME_RE = re.compile(r"^[a-z0-9]+(_[a-z0-9]+)*$")
@@ -329,13 +339,12 @@ def parse_skill_file(path: Path) -> Skill:
     Raises ValueError on malformed frontmatter, missing required fields,
     name-regex violation, or kind/dir mismatch."""
     text = path.read_text(encoding="utf-8")
-    if not text.lstrip().startswith("---"):
-        raise ValueError(f"{path}: missing YAML frontmatter")
-    parts = text.split("---", 2)
-    if len(parts) < 3:
-        raise ValueError(f"{path}: malformed frontmatter (need three '---' sections)")
-    fm = yaml.safe_load(parts[1]) or {}
-    body = parts[2].strip()
+    match = _FRONTMATTER.match(text.lstrip())
+    if match is None:
+        raise ValueError(f"{path}: missing or malformed YAML frontmatter "
+                         "(need an opening '---' line and a closing one)")
+    fm = yaml.safe_load(match.group(1)) or {}
+    body = match.group(2).strip()
 
     # ── Spec-standard top-level fields ────────────────────────────────
     name = fm.get("name")

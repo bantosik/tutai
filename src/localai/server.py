@@ -1672,28 +1672,47 @@ async def inbox_delete(req: InboxDeleteRequest) -> dict[str, Any]:
 # note for the class.
 
 
-def _resolve_workflow(m: Any, item_id: str, name: str) -> tuple[Any, Any, dict[str, Any]]:
-    """The item, its skill and its vault — or an HTTPException saying why not."""
+def _resolve_workflow(
+    m: Any, item_id: str, name: str,
+) -> tuple[Any, Any, dict[str, Any], bool]:
+    """The item, its skill, its vault, and whether this is an override —
+    or an HTTPException saying why not."""
     item = next((i for i in m.inbox.items() if i["id"] == item_id), None)
     if item is None:
         raise HTTPException(status_code=404, detail=f"unknown item: {item_id}")
     proposal = (item.get("proposals") or {}).get(name) or {}
-    if not proposal.get("proposed"):
-        # The proposal is the authorisation. Without this the offers would
-        # be decoration and any workflow could be run on anything, which
-        # is the vault-decides-everything shape the design moved away from.
+    override = not proposal.get("proposed")
+    if override and name not in (m.config.workflows.manual or []):
+        # The proposal is the authorisation for anything the machine
+        # offers. Without this the offers would be decoration and any
+        # workflow could run on anything, which is the shape the design
+        # moved away from when the vault stopped deciding what may be
+        # considered. `workflows.manual` in config is the deliberate
+        # exception: a person overruling a classifier, named in advance.
         raise HTTPException(status_code=400,
-                            detail=f"{name} was not proposed for this item")
+                            detail=f"{name} was not proposed for this item, and "
+                                   "is not in workflows.manual")
     if m.skills is None:
         raise HTTPException(status_code=503, detail="skill registry unavailable")
-    vault_name = proposal.get("vault")
+    # A proposal records which vault the workflow belonged to. Without one
+    # — the override path — the registry has to be searched for it.
+    vault_name = proposal.get("vault") or _vault_of(m, name)
     skill = m.skills.get(name, vault=vault_name) if vault_name else m.skills.get(name)
     if skill is None or not skill.is_workflow:
         raise HTTPException(status_code=404, detail=f"unknown workflow: {name}")
     vault = next((v for v in m.config.vaults if v.name == vault_name), None)
     if vault_name and vault is None:
         raise HTTPException(status_code=404, detail=f"unknown vault: {vault_name}")
-    return skill, vault, item
+    return skill, vault, item, override
+
+
+def _vault_of(m: Any, name: str) -> str | None:
+    """Which vault owns this workflow, if any."""
+    for vault in m.config.vaults:
+        if any(s.name == name and s.vault == vault.name
+               for s in m.skills.workflows(vault.name)):
+            return vault.name
+    return None
 
 
 @app.post("/workflows/run")
@@ -1702,7 +1721,7 @@ async def workflows_run(req: WorkflowRunRequest) -> dict[str, Any]:
     from localai.workflows import run_workflow
 
     m = _models_or_500()
-    skill, vault, item = _resolve_workflow(m, req.item_id, req.workflow)
+    skill, vault, item, override = _resolve_workflow(m, req.item_id, req.workflow)
 
     existing = m.runs.active_for(req.workflow, req.item_id)
     if existing is not None:
@@ -1718,11 +1737,11 @@ async def workflows_run(req: WorkflowRunRequest) -> dict[str, Any]:
     def go() -> int:
         return run_workflow(m.config, m.inbox, vault, skill,
                             dry_run=False, limit=1, redo=redo,
-                            only_item=req.item_id)
+                            only_item=req.item_id, override=override)
 
     run = m.runs.start(workflow=req.workflow, item_id=req.item_id, fn=go)
-    logger.info("[workflows] queued %s on %s (run %s, redo=%s)",
-                req.workflow, req.item_id, run.id, redo)
+    logger.info("[workflows] queued %s on %s (run %s, redo=%s, override=%s)",
+                req.workflow, req.item_id, run.id, redo, override)
     return {"ok": True, "run": run.as_dict(), "already_running": False}
 
 
@@ -1751,6 +1770,9 @@ async def workflows_catalog() -> dict[str, Any]:
             if skill.vault == vault.name:
                 out[skill.name] = {"vault": vault.name,
                                    "prompt_version": prompt_version(skill.body)}
+    manual = set(m.config.workflows.manual or [])
+    for name, entry in out.items():
+        entry["manual"] = name in manual
     return {"workflows": out}
 
 

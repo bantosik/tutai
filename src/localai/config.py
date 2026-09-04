@@ -218,6 +218,31 @@ class VaultConfig:
 
 
 @dataclass
+class WorkflowsConfig:
+    """Which workflows a person may start by hand, past the proposal.
+
+    A proposal is what lets the *machine* offer an operation, and it is
+    deliberately strict: nothing runs on an item it was not proposed for.
+    But a classifier gets things wrong in both directions, and when it
+    does, the item becomes unreachable — a memo opening with the word
+    "Pomysł" that `idea-note` declined cannot be turned into an idea note
+    at all.
+
+    `manual` is the way out, and it is narrow on purpose. It relaxes the
+    *proposal* only. The structural rules still hold: the item must be in
+    `library`, must match the workflow's declared source and gate, and a
+    workflow that writes to the inbox may still never consume an `agent`
+    item — that guard is what stops a proposer feeding itself for ever,
+    and no config field may switch it off.
+
+    Empty by default: every workflow stays proposal-gated until someone
+    names it here.
+    """
+
+    manual: list[str] = field(default_factory=list)
+
+
+@dataclass
 class AppConfig:
     models: ModelConfig = field(default_factory=ModelConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
@@ -229,6 +254,7 @@ class AppConfig:
     # honest answer for a fresh install, and one a router must be able to
     # express rather than being forced to pick a wrong home.
     vaults: list[VaultConfig] = field(default_factory=list)
+    workflows: WorkflowsConfig = field(default_factory=lambda: WorkflowsConfig())
     models_dir: str = "~/.local/share/localai/models"
     system_prompt: str = "You are a helpful assistant. Be concise."
 
@@ -251,6 +277,7 @@ def _dict_to_config(data: dict) -> AppConfig:
     data_logging = DataLoggingConfig(**data.get("data_logging", {}))
     feedback = FeedbackConfig(**data.get("feedback", {}))
     vaults = [VaultConfig(**v) for v in (data.get("vaults") or [])]
+    workflows = WorkflowsConfig(**(data.get("workflows") or {}))
     return AppConfig(
         models=models,
         audio=audio,
@@ -258,6 +285,7 @@ def _dict_to_config(data: dict) -> AppConfig:
         data_logging=data_logging,
         feedback=feedback,
         vaults=vaults,
+        workflows=workflows,
         models_dir=data.get("models_dir", AppConfig.models_dir),
         system_prompt=data.get("system_prompt", AppConfig.system_prompt),
     )

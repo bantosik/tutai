@@ -428,3 +428,92 @@ def test_a_click_cannot_run_a_workflow_that_was_not_proposed(monkeypatch, tmp_pa
     assert written == 0
     assert called == [], "an unselectable item must not reach the model"
     assert "not_selectable" in capsys.readouterr().err
+
+
+# ── append: text the vault wants in the note but must not pay to write ───
+
+def _run(monkeypatch, tmp_path, skill, items, **kw):
+    from localai import workflows
+
+    seen = {}
+    monkeypatch.setattr(workflows, "selectable", lambda *a, **k: items)
+    monkeypatch.setattr(workflows, "proposable", lambda *a, **k: items)
+    monkeypatch.setattr(workflows, "render_vaults", lambda c: "")
+
+    def llm(config, sk, prompt):
+        seen["prompt"] = prompt
+        return seen.get("reply", "# T\n\nbody")
+
+    monkeypatch.setattr(workflows, "_llm", llm)
+    store = InboxStore(tmp_path)
+    def add(**k):
+        seen["written"] = k
+        return {"id": "p1"}
+
+    monkeypatch.setattr(store, "add", add)
+    monkeypatch.setattr(store, "record_stage",
+                        lambda item_id, **k: seen.__setitem__("stage", k))
+    seen["n"] = workflows.run_workflow(AppConfig(), store, None, skill,
+                                       dry_run=False, limit=9, **kw)
+    return seen
+
+
+def _wf(**dispatch):
+    skill = _skill(select={"vault": "any"}, group="item", output="inbox", **dispatch)
+    skill.name, skill.body, skill.vault = "w", "PROMPT {memos}", None
+    return skill
+
+
+def test_the_appendix_is_added_after_generation_not_asked_for(monkeypatch, tmp_path):
+    """Having the model emit the raw transcript cost 10 of one run's
+    11m44s and came back subtly different from the source — which is
+    disqualifying for a section that exists to be the faithful record."""
+    skill = _wf(append="---\n## Sources\n\n{memos}\n")
+    seen = _run(monkeypatch, tmp_path, skill, [_memo("a", "20231013 190000")])
+
+    body = seen["written"]["response"]
+    assert body.startswith("# T\n\nbody")
+    assert body.endswith("## Sources\n\n### 20231013 190000\n\nx")
+    # And the model was never told to produce it.
+    assert "## Sources" not in seen["prompt"]
+
+
+def test_a_workflow_without_append_is_unchanged(monkeypatch, tmp_path):
+    seen = _run(monkeypatch, tmp_path, _wf(), [_memo("a", "20231013 190000")])
+    assert seen["written"]["response"] == "# T\n\nbody"
+
+
+def test_reject_judges_the_model_not_the_source(monkeypatch, tmp_path):
+    """`reject` is a judgement on what the model produced. Running it over
+    the appended transcript would refuse a good note for its input."""
+    skill = _wf(append="{memos}", reject=["ZZZ"])
+    item = _memo("a", "20231013 190000")
+    item["response"] = "ZZZ in the source transcript"
+    seen = _run(monkeypatch, tmp_path, skill, [item])
+    assert seen["n"] == 1
+    assert seen["stage"]["status"] == "ok"
+
+
+# ── override: a person overruling the classifier ─────────────────────────
+
+def test_override_relaxes_the_proposal_and_records_that_it_did(monkeypatch, tmp_path):
+    from localai import workflows
+
+    item = _memo("a", "20231013 190000")
+    item["proposals"] = {"w": {"proposed": False, "version": "v"}}
+    # selectable would drop it; proposable (structural only) keeps it.
+    monkeypatch.setattr(workflows, "selectable", lambda *a, **k: [])
+    seen = _run(monkeypatch, tmp_path, _wf(), [item], only_item="a", override=True)
+    assert seen["n"] == 1
+    assert seen["stage"]["detail"] == "run by hand; not proposed for this item"
+
+
+def test_override_does_not_relax_the_loop_guard(tmp_path):
+    """A workflow writing to the inbox may never consume an `agent` item,
+    whoever asked. `proposable` is what override falls back to, so the
+    guard has to live there — and it does."""
+    from localai.workflows import proposable
+
+    skill = _wf()
+    agent = _memo("a", "20231013 190000", source="agent")
+    assert proposable([agent], skill) == []

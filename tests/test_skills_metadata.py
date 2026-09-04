@@ -169,3 +169,53 @@ def test_workflows_lists_only_the_named_vaults_own(tmp_path) -> None:
                       legacy_user_dir=tmp_path / "l", vault_dirs={"one": a, "two": b})
     assert [s.name for s in r.workflows("one")] == ["class-note"]
     assert [s.name for s in r.workflows("two")] == ["acquire-source"]
+
+
+# ── frontmatter delimiting ───────────────────────────────────────────────
+
+def test_a_horizontal_rule_inside_frontmatter_does_not_truncate_it(tmp_path) -> None:
+    """`---` is a markdown horizontal rule, and a skill that declares a
+    markdown template will contain one.
+
+    Splitting on the string rather than on a delimiter *line* cut the
+    frontmatter off at that point — and did it silently, because the
+    truncated text still parses as YAML: the skill loaded with the key
+    present and its value empty. class-note's `append:` template was
+    dropped exactly this way, and nothing said so.
+    """
+    home = tmp_path / "with-a-rule"
+    home.mkdir()
+    path = home / "SKILL.md"
+    path.write_text(
+        "---\n"
+        "name: with-a-rule\n"
+        "description: A skill whose dispatch carries a markdown template.\n"
+        "metadata:\n"
+        "  localai:\n"
+        "    dispatch:\n"
+        "      kind: llm\n"
+        "      workflow: true\n"
+        "      append: |\n"
+        "        ---\n"
+        "        ## Sources\n"
+        "\n"
+        "        {memos}\n"
+        "    permissions:\n"
+        "      - llm.complete\n"
+        "---\n"
+        "The prompt body.\n",
+        encoding="utf-8",
+    )
+    skill = parse_skill_file(path)
+    assert skill.dispatch["append"] == "---\n## Sources\n\n{memos}\n"
+    assert skill.body == "The prompt body."
+
+
+def test_frontmatter_with_no_closing_delimiter_is_rejected(tmp_path) -> None:
+    home = tmp_path / "unterminated"
+    home.mkdir()
+    path = home / "SKILL.md"
+    path.write_text("---\nname: unterminated\ndescription: No closing rule.\n",
+                    encoding="utf-8")
+    with pytest.raises(ValueError, match="frontmatter"):
+        parse_skill_file(path)

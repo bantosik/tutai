@@ -115,6 +115,14 @@ INBOX_HTML = """<!DOCTYPE html>
   td.c-stage .stage.offer { cursor: pointer; }
   td.c-stage .stage.offer:hover { background: #4a90e244; }
   .stage.offer.busy { opacity: .55; cursor: default; }
+  /* Quieter than an offer, because overruling a classifier is a
+     different act from taking up its suggestion. */
+  .anyway-label { color: #aaa; font-size: 11px; text-transform: uppercase;
+                  letter-spacing: .04em; }
+  button.anyway { font-size: 11px; padding: 1px 6px; color: #777;
+                  background: transparent; border: 1px solid #ddd; }
+  button.anyway:hover:not(:disabled) { color: #333; border-color: #999; }
+  .anyway-note { font-size: 11px; color: #888; margin-left: 4px; }
   .stages-detail { font-size: 12px; color: #888; margin: 6px 0; }
   .stages-detail code { font-size: 11px; }
   table.lib tr.x td { padding: 0 0 10px; }
@@ -334,6 +342,16 @@ function offerLabel(i, n) {
   return (i.stages || {})[n] ? "Re-run" : "Run";
 }
 
+// A 32B generating a class note took 11m44s. With no elapsed time on
+// screen that is indistinguishable from a freeze — which is exactly what
+// it got reported as. Saying "running 4m12s" costs nothing and answers
+// the only question a waiting person has.
+function elapsed(run) {
+  const ms = (run.finished ? new Date(run.finished) : new Date()) - new Date(run.started);
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+}
+
 function stageChips(i) {
   const st = i.stages || {};
   const done = Object.keys(st).sort().map(name =>
@@ -346,9 +364,9 @@ function stageChips(i) {
     const r = runFor(i.id, n);
     const busy = r && !r.finished;
     return `<span class="stage offer${busy ? " busy" : ""}" ` +
-           `title="${esc(offerLabel(i, n))} ${esc(n)}" ` +
+           `title="${busy ? "running " + elapsed(r) : esc(offerLabel(i, n)) + " " + esc(n)}" ` +
            `onclick="event.stopPropagation();runWorkflow('${i.id}','${esc(n)}')">` +
-           `${esc(n)}${busy ? " …" : " ▸"}</span>`;
+           `${esc(n)}${busy ? " " + esc(elapsed(r)) : " ▸"}</span>`;
   }).join("");
   return done + offers;
 }
@@ -357,7 +375,8 @@ function stagesDetail(i) {
   const st = i.stages || {};
   const offers = openOffers(i);
   const names = Object.keys(st).sort();
-  if (!names.length && !offers.length) return "";
+  const anyManual = Object.keys(CATALOG).some(n => CATALOG[n].manual);
+  if (!names.length && !offers.length && !anyManual) return "";
   const offerLines = offers.map(n => {
     const p = i.proposals[n] || {};
     const r = runFor(i.id, n);
@@ -365,8 +384,8 @@ function stagesDetail(i) {
     // What the run did, in the place the offer was. A run that wrote
     // nothing is not a failure: a reject pattern tripping is the reject
     // list working.
-    const note = r ? (busy ? ` · <b>${esc(r.status)}…</b>`
-                           : ` · <b>${esc(r.status)}</b>` +
+    const note = r ? (busy ? ` · <b>running ${esc(elapsed(r))}</b>`
+                           : ` · <b>${esc(r.status)}</b> in ${esc(elapsed(r))}` +
                              (r.detail ? ` — ${esc(r.detail)}` : "")) : "";
     return `<span class="stage offer">${esc(n)}?</span> proposed` +
            (p.vault ? ` → <code>${esc(p.vault)}</code>` : "") +
@@ -374,7 +393,25 @@ function stagesDetail(i) {
            `onclick="runWorkflow('${i.id}', '${esc(n)}')">` +
            `${busy ? "Running…" : esc(offerLabel(i, n))}</button>` + note;
   });
-  return `<div class="stages-detail">` + offerLines.concat(names.map(n => {
+  // Workflows a person may start past the proposal (config
+  // workflows.manual). Deliberately a separate, quieter row: a
+  // classifier said no and you are overruling it, which is a different
+  // act from taking an offer, and the stage record will say so.
+  const offered = new Set(offers);
+  const manual = Object.keys(CATALOG).sort()
+    .filter(n => CATALOG[n].manual && !offered.has(n))
+    .map(n => {
+      const r = runFor(i.id, n);
+      const busy = r && !r.finished;
+      return `<button class="anyway" ${busy ? "disabled" : ""} ` +
+             `onclick="runWorkflow('${i.id}', '${esc(n)}')">${esc(n)}</button>` +
+             (r ? `<span class="anyway-note">${busy ? "running " + esc(elapsed(r))
+                                                    : esc(r.status) + " in " + esc(elapsed(r))}</span>` : "");
+    });
+  const manualLine = manual.length
+    ? [`<span class="anyway-label">run anyway</span> ` + manual.join(" ")] : [];
+
+  return `<div class="stages-detail">` + offerLines.concat(manualLine).concat(names.map(n => {
     const r = st[n];
     const bits = [`<span class="stage ${esc(r.status)}">${esc(n)}</span>`];
     if (r.output) bits.push(`→ <code>${esc(r.output)}</code>`);
@@ -712,7 +749,10 @@ setInterval(load, 5000);        // results arrive while the user keeps reading
 setInterval(loadStatus, 15000); // launchctl per poll — cheap, not free
 setInterval(async () => {
   if (EDITING) return;          // never let a poll clobber an open editor
-  if (await loadRuns()) render();
+  const changed = await loadRuns();
+  // A ticking clock is the whole point, so re-render while anything is in
+  // flight even though the payload is byte-identical.
+  if (changed || RUNS.some(r => !r.finished)) render();
 }, 3000);
 </script>
 </body>
