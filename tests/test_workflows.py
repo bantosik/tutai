@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from localai.config import AppConfig
+from localai.inbox import InboxStore
 from localai.workflows import _strip_fence, _when, group_by_session, render_memos
 
 
@@ -368,3 +370,61 @@ def test_no_title_is_reported_rather_than_guessed() -> None:
     # files nobody can find.
     from localai.workflows import title_of
     assert title_of("just a paragraph with no heading") == ""
+
+
+# ── only_item: what a click in the inbox means ───────────────────────────
+#
+# The click narrows a pass to one group. It must never widen one: the
+# proposal is the authorisation, and a surface that can run an unproposed
+# workflow is a surface where the proposal was decoration.
+
+
+def _memo(ident, when, **kw):
+    item = {"id": ident, "lane": "library", "source": "memo", "gate": "keep",
+            "meta": {"source": when}, "response": "x",
+            "proposals": {"w": {"proposed": True, "version": "v"}}}
+    item.update(kw)
+    return item
+
+
+def test_a_click_runs_the_group_not_just_the_item(monkeypatch, tmp_path):
+    """Clicking one memo from a tango class produces the note for the
+    class, because `group:` is what the workflow declares it operates on."""
+    from localai import workflows
+
+    skill = _skill(select={"vault": "any"}, group="session", output="inbox")
+    skill.name, skill.body, skill.vault = "w", "body", None
+    items = [_memo("a", "20231013 190000"), _memo("b", "20231013 191200"),
+             _memo("c", "20231120 190000")]
+
+    seen = []
+    monkeypatch.setattr(workflows, "selectable", lambda *a, **k: items)
+    monkeypatch.setattr(workflows, "_llm", lambda *a, **k: "# T\n\nbody")
+    monkeypatch.setattr(workflows, "render_vaults", lambda c: "")
+
+    store = InboxStore(tmp_path)
+    monkeypatch.setattr(store, "record_stage", lambda *a, **k: seen.append(k))
+    written = workflows.run_workflow(AppConfig(), store, None, skill,
+                                     dry_run=False, limit=9, only_item="a")
+    assert written == 1
+    # Two memos twelve minutes apart are one session; November is not.
+    assert len(seen) == 2
+
+
+def test_a_click_cannot_run_a_workflow_that_was_not_proposed(monkeypatch, tmp_path, capsys):
+    """Refused and said so. Silently writing nothing would be
+    indistinguishable from a pass with nothing to do — and the difference
+    matters, because one of them means the offers are decoration."""
+    from localai import workflows
+
+    skill = _skill(select={"vault": "any"}, group="session", output="inbox")
+    skill.name, skill.body, skill.vault = "w", "body", None
+    monkeypatch.setattr(workflows, "selectable", lambda *a, **k: [_memo("a", "20231013 190000")])
+    called = []
+    monkeypatch.setattr(workflows, "_llm", lambda *a, **k: called.append(1) or "x")
+
+    written = workflows.run_workflow(AppConfig(), InboxStore(tmp_path), None, skill,
+                                     dry_run=False, limit=9, only_item="not-selected")
+    assert written == 0
+    assert called == [], "an unselectable item must not reach the model"
+    assert "not_selectable" in capsys.readouterr().err

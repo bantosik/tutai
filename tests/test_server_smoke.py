@@ -90,3 +90,77 @@ def test_client_health_helper_agrees_with_the_endpoint(client, warm) -> None:
     expectations must match what the server actually returns."""
     body = client.get("/health").json()
     assert set(body) >= {"ok", "loaded", "config"}
+
+
+# ── /workflows/run — the proposal is the authorisation ───────────────────
+#
+# The click is the only thing in the system that starts generation. What
+# it may start is bounded by what was proposed for that item: a surface
+# that can run any workflow on anything is a surface where the proposals
+# were decoration, and where the vault would be back to deciding what may
+# be considered.
+
+
+class _RunModels:
+    """Enough of `_Models` for the workflow endpoints."""
+
+    def __init__(self, config, items, skill=None) -> None:
+        self.config = config
+        self.inbox = type("I", (), {"items": lambda _self: items})()
+        self.skills = type("S", (), {"get": lambda _self, n, vault=None: skill})()
+        from localai.runs import RunRegistry
+        self.runs = RunRegistry()
+
+
+def _offered(**proposals):
+    return [{"id": "x1", "lane": "library", "source": "memo",
+             "proposals": proposals, "stages": {}}]
+
+
+@pytest.fixture()
+def run_models(monkeypatch):
+    from localai.config import load_config
+
+    def install(items, skill=None):
+        m = _RunModels(load_config(), items, skill)
+        monkeypatch.setattr(server, "_models", m)
+        return m
+
+    return install
+
+
+def test_running_an_unproposed_workflow_is_refused(client, run_models) -> None:
+    run_models(_offered(**{"idea-note": {"proposed": True}}))
+    r = client.post("/workflows/run",
+                    json={"item_id": "x1", "workflow": "class-note"})
+    assert r.status_code == 400
+    assert "not proposed" in r.json()["detail"]
+
+
+def test_a_declined_proposal_is_refused_too(client, run_models) -> None:
+    """`proposed: false` is a recorded answer, not a missing one — and it
+    is still a no."""
+    run_models(_offered(**{"idea-note": {"proposed": False}}))
+    r = client.post("/workflows/run",
+                    json={"item_id": "x1", "workflow": "idea-note"})
+    assert r.status_code == 400
+
+
+def test_an_unknown_item_is_a_404(client, run_models) -> None:
+    run_models([])
+    r = client.post("/workflows/run", json={"item_id": "nope", "workflow": "w"})
+    assert r.status_code == 404
+
+
+def test_a_proposed_name_that_is_not_a_workflow_is_a_404(client, run_models) -> None:
+    """A proposal names a skill; it does not prove one still exists, or
+    that it is still a workflow."""
+    run_models(_offered(**{"idea-note": {"proposed": True}}), skill=None)
+    r = client.post("/workflows/run",
+                    json={"item_id": "x1", "workflow": "idea-note"})
+    assert r.status_code == 404
+
+
+def test_runs_is_empty_before_anything_runs(client, run_models) -> None:
+    run_models([])
+    assert client.get("/workflows/runs").json() == {"runs": []}

@@ -117,6 +117,12 @@ class _Models:
         # external change before every access, so no watcher is needed
         # here (the /registers UI polls /registers/state anyway). Drives
         # the /registers web console.
+        # Workflow runs in flight. In-memory and process-local on purpose
+        # — see runs.py: the durable record of a run is the stage entry
+        # it writes, so a server that dies mid-run leaves an item that
+        # reads as "not done", which is true.
+        from localai.runs import RunRegistry
+        self.runs = RunRegistry()
         from localai.registers import RegisterFile
         self.registers = RegisterFile()
         # %last for the web console — server-process-local by design
@@ -1532,6 +1538,11 @@ class InboxMarkExportedRequest(BaseModel):
     ids: list[str]
 
 
+class WorkflowRunRequest(BaseModel):
+    item_id: str
+    workflow: str
+
+
 @app.get("/status")
 async def status() -> dict[str, Any]:
     """What is running, what is queued, what failed, what needs me.
@@ -1647,6 +1658,80 @@ async def inbox_delete(req: InboxDeleteRequest) -> dict[str, Any]:
     if not m.inbox.delete(req.id):
         raise HTTPException(status_code=404, detail=f"unknown id: {req.id}")
     return {"ok": True}
+
+
+# ─── /workflows — take an offer without typing ───────────────────────────
+#
+# The offers were already on the item; taking one meant retyping its name
+# into a terminal. This is the click, and it is the only thing in the
+# system that starts generation — the timer annotates, a person generates
+# (CLAUDE.md > Workflows).
+#
+# It runs on the *group* the item belongs to, because that is the unit the
+# workflow declares: clicking one memo from a tango class produces the
+# note for the class.
+
+
+def _resolve_workflow(m: Any, item_id: str, name: str) -> tuple[Any, Any, dict[str, Any]]:
+    """The item, its skill and its vault — or an HTTPException saying why not."""
+    item = next((i for i in m.inbox.items() if i["id"] == item_id), None)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"unknown item: {item_id}")
+    proposal = (item.get("proposals") or {}).get(name) or {}
+    if not proposal.get("proposed"):
+        # The proposal is the authorisation. Without this the offers would
+        # be decoration and any workflow could be run on anything, which
+        # is the vault-decides-everything shape the design moved away from.
+        raise HTTPException(status_code=400,
+                            detail=f"{name} was not proposed for this item")
+    if m.skills is None:
+        raise HTTPException(status_code=503, detail="skill registry unavailable")
+    vault_name = proposal.get("vault")
+    skill = m.skills.get(name, vault=vault_name) if vault_name else m.skills.get(name)
+    if skill is None or not skill.is_workflow:
+        raise HTTPException(status_code=404, detail=f"unknown workflow: {name}")
+    vault = next((v for v in m.config.vaults if v.name == vault_name), None)
+    if vault_name and vault is None:
+        raise HTTPException(status_code=404, detail=f"unknown vault: {vault_name}")
+    return skill, vault, item
+
+
+@app.post("/workflows/run")
+async def workflows_run(req: WorkflowRunRequest) -> dict[str, Any]:
+    """Queue a run and return at once. The work happens on a worker."""
+    from localai.workflows import run_workflow
+
+    m = _models_or_500()
+    skill, vault, item = _resolve_workflow(m, req.item_id, req.workflow)
+
+    existing = m.runs.active_for(req.workflow, req.item_id)
+    if existing is not None:
+        # Not an error. A second click while the first is still going
+        # wants to know about that run, not to start a rival one.
+        return {"ok": True, "run": existing.as_dict(), "already_running": True}
+
+    # A click on an item that already has a note can only mean re-run;
+    # without this the selection filter would drop it and the click would
+    # silently do nothing.
+    redo = (item.get("stages") or {}).get(req.workflow, {}).get("status") == "ok"
+
+    def go() -> int:
+        return run_workflow(m.config, m.inbox, vault, skill,
+                            dry_run=False, limit=1, redo=redo,
+                            only_item=req.item_id)
+
+    run = m.runs.start(workflow=req.workflow, item_id=req.item_id, fn=go)
+    logger.info("[workflows] queued %s on %s (run %s, redo=%s)",
+                req.workflow, req.item_id, run.id, redo)
+    return {"ok": True, "run": run.as_dict(), "already_running": False}
+
+
+@app.get("/workflows/runs")
+async def workflows_runs() -> dict[str, Any]:
+    """In flight, plus the last few that finished. In-memory by design —
+    the durable record of a run is the item's `stages` entry."""
+    m = _models_or_500()
+    return {"runs": m.runs.snapshot()}
 
 
 # ─── /registers — prompt-register web console (docs/registers.md) ────────

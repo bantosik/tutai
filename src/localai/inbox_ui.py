@@ -144,6 +144,7 @@ const PINNED_LANES = ["library", "triage"];
 let EDITING = null;       // id of the item whose cards are being edited
 const OPEN = new Set();   // ids with their source snippet expanded
 let LAST_RAW = null;      // last /inbox/items body, to skip no-op renders
+let RUNS = [];            // /workflows/runs — in flight, plus the last few
 
 async function load(force = false) {
   if (EDITING) return;    // never let the poll clobber an open editor
@@ -328,9 +329,19 @@ function stagesDetail(i) {
   if (!names.length && !offers.length) return "";
   const offerLines = offers.map(n => {
     const p = i.proposals[n] || {};
+    const r = runFor(i.id, n);
+    const busy = r && !r.finished;
+    // What the run did, in the place the offer was. A run that wrote
+    // nothing is not a failure: a reject pattern tripping is the reject
+    // list working.
+    const note = r ? (busy ? ` · <b>${esc(r.status)}…</b>`
+                           : ` · <b>${esc(r.status)}</b>` +
+                             (r.detail ? ` — ${esc(r.detail)}` : "")) : "";
     return `<span class="stage offer">${esc(n)}?</span> proposed` +
            (p.vault ? ` → <code>${esc(p.vault)}</code>` : "") +
-           ` · <code>localai-workflow ${esc(n)}</code>`;
+           ` <button ${busy ? "disabled" : ""} ` +
+           `onclick="runWorkflow('${i.id}', '${esc(n)}')">` +
+           `${busy ? "Running…" : "Run"}</button>` + note;
   });
   return `<div class="stages-detail">` + offerLines.concat(names.map(n => {
     const r = st[n];
@@ -415,6 +426,51 @@ function cardHtml(i) {
         <button onclick="del('${i.id}')">Delete</button>
       </div>
     </div>`;
+}
+
+// A workflow run is the one thing here that generates something, and it
+// takes 30-120s on the 32B. The click returns immediately with a run id
+// and the poll below shows what became of it.
+async function runWorkflow(id, name) {
+  const r = await fetch("/workflows/run", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({item_id: id, workflow: name}),
+  });
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    alert("Could not run " + name + ": " + (body.detail || r.status));
+    return;
+  }
+  await loadRuns();
+  render();
+}
+
+// Returns whether anything changed, so the caller can leave the page
+// alone when nothing did. Re-rendering on a timer costs the reader their
+// text selection and their expanded rows — the same reason `load` diffs
+// its raw body before touching the DOM.
+async function loadRuns() {
+  let raw;
+  try { raw = await (await fetch("/workflows/runs")).text(); }
+  catch (e) { return false; }
+  if (raw === LAST_RUNS) return false;
+  LAST_RUNS = raw;
+  RUNS = JSON.parse(raw).runs || [];
+  // A run that just finished wrote a stage entry, and only a reload of
+  // the items will show it.
+  const done = RUNS.filter(r => r.finished && !SEEN_FINISHED.has(r.id));
+  if (done.length) {
+    done.forEach(r => SEEN_FINISHED.add(r.id));
+    load(true);
+  }
+  return true;
+}
+let LAST_RUNS = null;
+const SEEN_FINISHED = new Set();
+
+function runFor(id, name) {
+  // Newest wins: a re-run should not be reported under its predecessor.
+  return RUNS.filter(r => r.item_id === id && r.workflow === name).pop();
 }
 
 async function patch(id, changes) {
@@ -612,8 +668,13 @@ function renderDetail() {
 
 load();
 loadStatus();
+loadRuns();
 setInterval(load, 5000);        // results arrive while the user keeps reading
 setInterval(loadStatus, 15000); // launchctl per poll — cheap, not free
+setInterval(async () => {
+  if (EDITING) return;          // never let a poll clobber an open editor
+  if (await loadRuns()) render();
+}, 3000);
 </script>
 </body>
 </html>

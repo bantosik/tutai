@@ -22,8 +22,9 @@ The line is the invariant: everything above it is annotation, which
 creates nothing and converges. Below it, something is generated every
 time, and a person is what bounds that.
 
-152 items · 22 through class-note · 6 through idea-note · 1 proposal in
-triage. Two vault workflows and one global one.
+157 items · 22 through class-note · 7 through idea-note · 1 proposal in
+triage. Two vault workflows and one global one. The seventh idea-note is
+the first note in this system produced by a click rather than a command.
 
 ## Next, in order
 
@@ -32,15 +33,20 @@ triage. Two vault workflows and one global one.
 backend logs and exits 0 rather than reporting the pipeline broken. See
 CLAUDE.md > Workflows > Scheduled.
 
-**2. Run a workflow from the inbox.** Offers are visible; taking one still
-means typing a command. This is the "one click" the whole design is
-pointed at.
+**2. Run a workflow from the inbox.** ✅ Done — `POST /workflows/run` and
+a Run button on the offer chip. The proposal is the authorisation; the
+run takes the item's whole group; runs are in-memory and the durable
+record is the item's `stages` entry. See CLAUDE.md > Workflows > Taking
+an offer.
 
-**3. Durable runs.** (2) forces it: a click that waits 90 seconds on the
-32B is not a click. Needs `POST /workflows/run` returning immediately, the
-`running` lane, an owner and a deadline, and reclaim-on-startup for
-anything whose lease went stale — which is also the crash recovery
-LocalAI has never had.
+**3. Durable runs.** Reduced in scope by (2), not solved by it. The click
+returns immediately and a crash is *safe* — an unfinished run leaves no
+stage record, which reads as "not done" — but it is not *visible*: the
+run vanishes with the server and nothing says it was interrupted. What is
+still missing is a persisted run journal, so that history survives a
+restart and a note orphaned between the vault write and the stage record
+can be found. The `running`/`review`/`failed` lanes stay unused until
+there is something durable to put in them.
 
 **4. Admission control.** Only once background work is real. Two classes,
 background at 1, interactive bypassing. Foreground commands are already
@@ -55,6 +61,17 @@ spoken command.
   neither, so all 42 skill items have no hash, no triage, no proposals.
   That is an artifact of build order, not a decision. The `uid` that would
   link a skill item to its own utterance is still unpassed.
+- **A false negative is now unreachable.** `20260903 121226` opens with
+  the word *Pomysł* and describes a voice-driven meta-harness; `idea-note`
+  answered no. Before the click that cost nothing — you could always run
+  the workflow by hand. Now the endpoint refuses anything not proposed,
+  by design, so a wrong `no` is the difference between an item that can
+  be acted on and one that cannot. Two ways out, and they are not the
+  same: sharpen the description (the lever that already took `class-note`
+  from 2 proposals to 15), or add an explicit *override* that runs an
+  unproposed workflow and records that a person, not a classifier, chose
+  it. The second is only safe if it is visibly a different act.
+
 - **The multi-offer path is untested by real data.** Two workflows come
   out disjoint on this corpus (15 / 6 / 0 overlap). A third that overlaps
   an existing one would exercise it — a reflection workflow would compete

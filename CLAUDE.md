@@ -470,6 +470,56 @@ why generation still needs a person to start it. The line worth holding:
   per `(item, prompt_version)`; they do not make a *cascade* impossible,
   and only the click does.
 
+### Taking an offer — the click
+
+`POST /workflows/run {item_id, workflow}` queues a run and returns at
+once; the `/inbox` offer chip grows a **Run** button beside it. Before
+this the offers were visible and taking one meant retyping the name into
+a terminal.
+
+**The proposal is the authorisation.** The endpoint refuses anything the
+item was not proposed for — a declined proposal (`proposed: false`) is a
+recorded *no*, not a missing answer, and is refused too. Without that
+rule the offers are decoration and any workflow can run on anything,
+which is the shape the design moved away from when the vault stopped
+deciding what may be considered.
+
+**It runs the group, not the item.** `only_item` narrows a pass to the
+one group its item belongs to and never widens one, because `group:` is
+what the workflow declares it operates on: clicking one memo from a tango
+class produces the note for the class, not a note about five minutes of
+it.
+
+**Nothing is durable, deliberately** ([`runs.py`](src/localai/runs.py)).
+The registry lives in the server process and dies with it. That is not a
+gap waiting for a lease — it is what removes the need for one. The
+durable record of a run is the item's `stages` entry, written when the
+run finishes; a server that dies mid-run leaves an item with no stage
+record, which reads as *"this has not been done"*, which is true.
+Nothing is stuck and nothing needs reclaiming.
+
+The alternative — moving items into the `running` lane — would leave a
+crashed run's memos outside the library for ever. That is the same
+mistake as marking a consumed memo `done`, one layer down: a transient
+position in the machine eating a piece of a durable library.
+
+Three outcomes, and the middle one matters: `ok`, `nothing`, `failed`.
+Writing nothing is **not** a failure — a reject pattern tripping, or a
+note already on disk, is the system working, and a red mark there would
+be a red mark on the one outcome `reject:` exists to produce.
+
+**One worker, process-wide.** Clicking four offers queues four runs
+rather than opening four 32B generations against one inference server. A
+second click while a run is in flight joins it rather than starting a
+rival — two runs racing to write one path is a wasted pass and a
+confusing failure. Proper admission control across the foreground
+(spoken, concurrent, bounded by `MAX_CONCURRENT_COMMANDS`) and
+background classes is still a separate job.
+
+The one gap worth naming: a crash *between* the vault write and the stage
+record leaves a note no item claims, and a re-run would derive a fresh
+slug rather than overwrite it. That window exists for the CLI too.
+
 ### Scheduled — annotation runs itself, generation does not
 
 `triage` and `propose` are stages four and five of `vmpipeline.sh`, on

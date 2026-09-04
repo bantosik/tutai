@@ -574,9 +574,18 @@ def _strip_fence(text: str) -> str:
 
 def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None,
                  skill: Skill, *, dry_run: bool, limit: int,
-                 redo: bool = False) -> int:
+                 redo: bool = False, only_item: str | None = None) -> int:
     """Run one workflow. `vault` is None for a global one, which cannot
-    write notes and must declare `output: inbox`."""
+    write notes and must declare `output: inbox`.
+
+    `only_item` narrows a pass to the one group that item belongs to —
+    what a click in the inbox means. It narrows, it never widens: the
+    item must still pass `selectable`, so a click cannot run a workflow
+    that was not proposed for it. The unit stays the group, because that
+    is what the workflow's `group:` declares it operates on: clicking one
+    memo from a tango class produces the note for the whole class, not a
+    note about five minutes of it.
+    """
     version = prompt_version(skill.body)
     output_spec = str(skill.dispatch.get("output") or "vault")
     if vault is None and "vault" in output_spec:
@@ -593,9 +602,18 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
     # version stops matching and the item becomes eligible again. `redo`
     # is only needed to re-run at the *same* prompt.
     candidates = selectable(store.items(), skill, vault)
+    if only_item is not None and not any(i["id"] == only_item for i in candidates):
+        # Refused rather than run anyway. The item is not merely absent
+        # from a queue — it was never offered this operation, and a
+        # surface that can run an unproposed workflow is a surface where
+        # the proposal was decoration.
+        log("error", "not_selectable", item=only_item, skill=skill.name)
+        return 0
     items = [i for i in candidates
              if redo or not stage_is_current(i, skill.name, version)]
     groups = group_items(items, str(skill.dispatch.get("group") or "session"))
+    if only_item is not None:
+        groups = [g for g in groups if any(i["id"] == only_item for i in g)]
     if len(groups) > limit:
         log("info", "backlog_capped", deferred=len(groups) - limit)
         groups = groups[:limit]
