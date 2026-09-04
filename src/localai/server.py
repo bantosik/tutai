@@ -1726,6 +1726,34 @@ async def workflows_run(req: WorkflowRunRequest) -> dict[str, Any]:
     return {"ok": True, "run": run.as_dict(), "already_running": False}
 
 
+@app.get("/workflows/catalog")
+async def workflows_catalog() -> dict[str, Any]:
+    """Every workflow and the prompt version it is at right now.
+
+    The inbox needs this to know which offers are still open. An item is
+    not finished with a workflow because a stage record exists — it is
+    finished at *that prompt*. `prompt_version` is derived from the skill
+    body, so editing a prompt re-opens exactly the items it affects, and
+    a surface that ignores it disagrees with the CLI about what is
+    outstanding. It did: 15 items were re-runnable and the page showed
+    them as done.
+    """
+    from localai.workflows import prompt_version
+
+    m = _models_or_500()
+    if m.skills is None:
+        raise HTTPException(status_code=503, detail="skill registry unavailable")
+    out: dict[str, Any] = {}
+    for skill in m.skills.workflows():
+        out[skill.name] = {"vault": None, "prompt_version": prompt_version(skill.body)}
+    for vault in m.config.vaults:
+        for skill in m.skills.workflows(vault.name):
+            if skill.vault == vault.name:
+                out[skill.name] = {"vault": vault.name,
+                                   "prompt_version": prompt_version(skill.body)}
+    return {"workflows": out}
+
+
 @app.get("/workflows/runs")
 async def workflows_runs() -> dict[str, Any]:
     """In flight, plus the last few that finished. In-memory by design —

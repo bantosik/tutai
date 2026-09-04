@@ -516,6 +516,25 @@ confusing failure. Proper admission control across the foreground
 (spoken, concurrent, bounded by `MAX_CONCURRENT_COMMANDS`) and
 background classes is still a separate job.
 
+**An offer is open until it has been run at the current prompt.** Not
+until a stage record exists — `prompt_version` is derived from the skill
+body, so editing a prompt re-opens exactly the items it affects, and that
+is what the CLI selects on. The first version of the button ignored this
+and the two surfaces disagreed about what was outstanding: 22 memos
+carried a `class-note` written before stages existed
+(`prompt_version: "unknown"`), 15 of them still proposed, and the page
+showed every one as done. `GET /workflows/catalog` reports each
+workflow's current version so the page can apply the same rule; the chip
+then reads `Re-run`.
+
+The rule is now written twice — `stage_is_current` in Python, `openOffers`
+in the page — which is the thing to watch when either changes.
+
+**The chip is the button.** Burying the only way to take an offer behind
+a row expand made a feature that exists invisible; in the dense library
+table the blue chip is clickable, and the detail view keeps a labelled
+button. An offer nobody can find is not an offer.
+
 The one gap worth naming: a crash *between* the vault write and the stage
 record leaves a note no item claims, and a re-run would derive a fresh
 slug rather than overwrite it. That window exists for the CLI too.

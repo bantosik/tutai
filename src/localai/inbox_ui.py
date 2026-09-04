@@ -110,6 +110,11 @@ INBOX_HTML = """<!DOCTYPE html>
   .stage.ok { background: #5fb36426; color: #4a8f50; }
   .stage.rejected, .stage.failed { background: #d9534f26; color: #d9534f; }
   .stage.offer { background: #4a90e226; color: #3b7bc4; }
+  /* The chip in a row is the button — an offer nobody can find is not an
+     offer. In the detail view it stays a label beside a real button. */
+  td.c-stage .stage.offer { cursor: pointer; }
+  td.c-stage .stage.offer:hover { background: #4a90e244; }
+  .stage.offer.busy { opacity: .55; cursor: default; }
   .stages-detail { font-size: 12px; color: #888; margin: 6px 0; }
   .stages-detail code { font-size: 11px; }
   table.lib tr.x td { padding: 0 0 10px; }
@@ -145,6 +150,7 @@ let EDITING = null;       // id of the item whose cards are being edited
 const OPEN = new Set();   // ids with their source snippet expanded
 let LAST_RAW = null;      // last /inbox/items body, to skip no-op renders
 let RUNS = [];            // /workflows/runs — in flight, plus the last few
+let CATALOG = {};         // /workflows/catalog — each workflow's current prompt
 
 async function load(force = false) {
   if (EDITING) return;    // never let the poll clobber an open editor
@@ -305,26 +311,51 @@ function shortDate(ts) {
 // What has already been done to this item. `lane` cannot answer it: a
 // memo a workflow consumed stays in `library`, because it is still a memo
 // you may want to search.
+// An item is not finished with a workflow because a stage record exists —
+// it is finished *at that prompt*. `prompt_version` is derived from the
+// skill body, so editing a prompt re-opens exactly the items it affects,
+// and that is what the CLI selects on. A page that ignored it disagreed
+// with the CLI about what was outstanding: 22 memos carried a class-note
+// written at an older prompt, and every one of them read as done.
+function openOffers(i) {
+  const st = i.stages || {};
+  return Object.keys(i.proposals || {}).sort().filter(n => {
+    if (!(i.proposals[n] || {}).proposed) return false;
+    const done = st[n];
+    if (!done) return true;
+    const now = (CATALOG[n] || {}).prompt_version;
+    // Unknown catalogue (server still warming, workflow deleted) means we
+    // cannot tell — say done rather than inviting a run we cannot justify.
+    return !!now && done.prompt_version !== now;
+  });
+}
+
+function offerLabel(i, n) {
+  return (i.stages || {})[n] ? "Re-run" : "Run";
+}
+
 function stageChips(i) {
   const st = i.stages || {};
   const done = Object.keys(st).sort().map(name =>
     `<span class="stage ${esc(st[name].status)}" title="${esc(name)}: ` +
     `${esc(st[name].status)}${st[name].output ? " → " + esc(st[name].output) : ""}">` +
     `${esc(name)}</span>`).join("");
-  // Offers, not actions. A workflow that has already run on this item is
-  // not offered again — the chip would say "you could do the thing that
-  // is already done".
-  const offers = Object.keys(i.proposals || {}).sort()
-    .filter(n => (i.proposals[n] || {}).proposed && !st[n])
-    .map(n => `<span class="stage offer" title="proposed: run ${esc(n)}">` +
-              `${esc(n)}?</span>`).join("");
+  // The chip is the button. Burying the only way to take an offer behind
+  // a row expand made a feature that exists invisible.
+  const offers = openOffers(i).map(n => {
+    const r = runFor(i.id, n);
+    const busy = r && !r.finished;
+    return `<span class="stage offer${busy ? " busy" : ""}" ` +
+           `title="${esc(offerLabel(i, n))} ${esc(n)}" ` +
+           `onclick="event.stopPropagation();runWorkflow('${i.id}','${esc(n)}')">` +
+           `${esc(n)}${busy ? " …" : " ▸"}</span>`;
+  }).join("");
   return done + offers;
 }
 
 function stagesDetail(i) {
   const st = i.stages || {};
-  const offers = Object.keys(i.proposals || {}).sort()
-    .filter(n => (i.proposals[n] || {}).proposed && !st[n]);
+  const offers = openOffers(i);
   const names = Object.keys(st).sort();
   if (!names.length && !offers.length) return "";
   const offerLines = offers.map(n => {
@@ -341,7 +372,7 @@ function stagesDetail(i) {
            (p.vault ? ` → <code>${esc(p.vault)}</code>` : "") +
            ` <button ${busy ? "disabled" : ""} ` +
            `onclick="runWorkflow('${i.id}', '${esc(n)}')">` +
-           `${busy ? "Running…" : "Run"}</button>` + note;
+           `${busy ? "Running…" : esc(offerLabel(i, n))}</button>` + note;
   });
   return `<div class="stages-detail">` + offerLines.concat(names.map(n => {
     const r = st[n];
@@ -666,9 +697,17 @@ function renderDetail() {
     rows.join("") || "<div>Nothing to report.</div>";
 }
 
+async function loadCatalog() {
+  try { CATALOG = (await (await fetch("/workflows/catalog")).json()).workflows || {}; }
+  catch (e) { return; }
+  render();
+}
+
 load();
 loadStatus();
 loadRuns();
+loadCatalog();
+setInterval(loadCatalog, 60000);   // prompts change when a skill file is edited
 setInterval(load, 5000);        // results arrive while the user keeps reading
 setInterval(loadStatus, 15000); // launchctl per poll — cheap, not free
 setInterval(async () => {

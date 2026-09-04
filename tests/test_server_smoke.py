@@ -164,3 +164,23 @@ def test_a_proposed_name_that_is_not_a_workflow_is_a_404(client, run_models) -> 
 def test_runs_is_empty_before_anything_runs(client, run_models) -> None:
     run_models([])
     assert client.get("/workflows/runs").json() == {"runs": []}
+
+
+def test_the_catalog_reports_each_workflows_current_prompt(client, run_models) -> None:
+    """The page needs this to know an offer is open again.
+
+    An item is not finished with a workflow because a stage record
+    exists — it is finished at *that* prompt. Without the catalogue the
+    inbox and the CLI disagree about what is outstanding, and they did:
+    22 memos carried a class-note written at an older prompt and every
+    one of them read as done.
+    """
+    from localai.workflows import prompt_version
+
+    skill = type("K", (), {"name": "w", "body": "prompt body",
+                           "vault": None, "is_workflow": True})()
+    m = run_models([])
+    m.skills = type("S", (), {"workflows": lambda _s, vault=None: [skill] if vault is None else []})()
+
+    got = client.get("/workflows/catalog").json()["workflows"]
+    assert got == {"w": {"vault": None, "prompt_version": prompt_version("prompt body")}}

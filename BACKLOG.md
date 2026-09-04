@@ -33,8 +33,8 @@ the first note in this system produced by a click rather than a command.
 backend logs and exits 0 rather than reporting the pipeline broken. See
 CLAUDE.md > Workflows > Scheduled.
 
-**2. Run a workflow from the inbox.** ✅ Done — `POST /workflows/run` and
-a Run button on the offer chip. The proposal is the authorisation; the
+**2. Run a workflow from the inbox.** ✅ Done — `POST /workflows/run`, and
+the offer chip in the library table *is* the button. The proposal is the authorisation; the
 run takes the item's whole group; runs are in-memory and the durable
 record is the item's `stages` entry. See CLAUDE.md > Workflows > Taking
 an offer.
