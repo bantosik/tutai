@@ -37,14 +37,33 @@ finished, durable skill output was indistinguishable from a backlog of
 things waiting on someone. Nothing derives urgency from `read`; only
 `lane` does.
 
-Reads fold the journal into current state. Single writer by design: the
-menu app POSTs to the server's /inbox/add, only the server process
-touches the file — no cross-process locking needed (mirrors the
-annotations.jsonl arrangement).
+Reads fold the journal into current state.
+
+**Writers are no longer only the server.** That was true when the menu
+app POSTed to /inbox/add and nothing else touched the file, and the
+comment here used to say so — but `localai-workflow` opens the store
+directly, and scheduling it as a pipeline stage turns an occasional
+hand-run into a writer firing alongside the server every fifteen
+minutes. So every append takes an exclusive `flock` and every read a
+shared one.
+
+Said plainly: **no failure was observed without it.** Eight processes
+writing 70KB records concurrently produced no torn line, because a
+single `write()` to a regular file opened `O_APPEND` is atomic here.
+The lock is not a fix for that; it is the difference between safety
+that is stated and safety that happens to hold — the latter breaks
+silently the first time an op writes two lines, or the data dir sits on
+a network mount, and it breaks as a line skipped on read with a
+warning, indistinguishable from one that was always malformed.
+
+The threading lock stays alongside it: flock is per open file
+description, so two threads sharing one process would not see each
+other through it.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import threading
@@ -349,7 +368,9 @@ class InboxStore:
         line = json.dumps(record, ensure_ascii=False)
         with self._lock:
             with self._path.open("a", encoding="utf-8") as f:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
                 f.write(line + "\n")
+                f.flush()
 
     # ── reads ────────────────────────────────────────────────────────
 
@@ -357,8 +378,9 @@ class InboxStore:
         """Fold the journal into current state, newest first."""
         folded: dict[str, dict[str, Any]] = {}
         try:
-            with self._lock:
-                raw = self._path.read_text(encoding="utf-8")
+            with self._lock, self._path.open("r", encoding="utf-8") as f:
+                fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+                raw = f.read()
         except FileNotFoundError:
             return []
         for line in raw.splitlines():

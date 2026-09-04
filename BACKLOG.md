@@ -4,30 +4,33 @@ Future directions worth exploring. Not committed to a timeline.
 
 ## Where the capture → note loop stands
 
-Working end to end, all of it manual by design (see CLAUDE.md > Workflows
-for why generation is never automatic):
+Working end to end. Annotation runs itself; generation is manual by
+design (see CLAUDE.md > Workflows for why):
 
 ```
-iPhone → vmfetch → vmtranscribe → localai-ingest → inbox (library)
-                                                     ↓  localai-workflow triage
-                                                   vault + gate annotated
-                                                     ↓  localai-workflow propose
-                                                   offers annotated on the item
-                                                     ↓  localai-workflow <name>
+iPhone → vmfetch → vmtranscribe → localai-ingest → localai-workflow triage
+                                                     ↓  vault + gate annotated
+                                                   localai-workflow propose
+                                                     ↓  offers annotated on the item
+─────────────────────────────────── one 15-minute timer, unattended ────
+                                                     ↓  by hand, still
+                                                   localai-workflow <name>
                                                    note in a vault, one commit per run
 ```
+
+The line is the invariant: everything above it is annotation, which
+creates nothing and converges. Below it, something is generated every
+time, and a person is what bounds that.
 
 152 items · 22 through class-note · 6 through idea-note · 1 proposal in
 triage. Two vault workflows and one global one.
 
 ## Next, in order
 
-**1. Schedule triage and propose.** The automatic part of the system
-still ends at ingest — both are run by hand. Both are *annotation*, which
-the invariant permits to auto-run: they create nothing and converge per
-item. A fourth stage in `vmpipeline.sh` next to `localai-ingest`, and a
-new memo arrives already carrying its offers. Small, and it is what makes
-the loop feel like a loop.
+**1. Schedule triage and propose.** ✅ Done — stages four and five of
+`vmpipeline.sh`. A quiet pass writes nothing and costs 0.33s; a sleeping
+backend logs and exits 0 rather than reporting the pipeline broken. See
+CLAUDE.md > Workflows > Scheduled.
 
 **2. Run a workflow from the inbox.** Offers are visible; taking one still
 means typing a command. This is the "one click" the whole design is

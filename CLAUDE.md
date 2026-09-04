@@ -470,6 +470,58 @@ why generation still needs a person to start it. The line worth holding:
   per `(item, prompt_version)`; they do not make a *cascade* impossible,
   and only the click does.
 
+### Scheduled — annotation runs itself, generation does not
+
+`triage` and `propose` are stages four and five of `vmpipeline.sh`, on
+the same fifteen-minute timer as fetch, transcribe and ingest. A memo
+recorded on a walk is already carrying its vault and its offers by the
+time anyone opens the inbox.
+
+They may run unattended because of the invariant above: they are
+annotation. They create nothing, and each converges — an item is
+classified once and then skipped. The generative workflows are not
+scheduled and will not be.
+
+Two stages rather than one, because neither needs the other to have
+succeeded: an item `triage` has not reached yet carries no `gate`, so it
+is simply not proposable, and it waits for the next fire rather than
+blocking anything.
+
+**A quiet pass writes nothing and costs 0.33s** — no network, no log
+line. That is the contract `localai-ingest` already held, and it is what
+makes the log worth reading: anything in there happened. Three things
+were in the way of it, and all three are the same mistake in different
+places — routine output that only looks harmless until it repeats 96
+times a day:
+
+- The skill registry announced its inventory in plain text on stderr.
+  Plain text is what vmpipeline's tagger wraps as `level: error`, so
+  "loaded 21 active skills" would have shown as a fault on `/status` for
+  ever. `skills.set_reporter()` now lets an entry point choose the shape
+  *and* the volume: `_log` is inventory and a scheduled pass drops it,
+  `_warn` is a parse error or a missing permission and nothing drops
+  that.
+- Both passes logged their count unconditionally, including `count: 0`.
+- **A sleeping inference backend used to be a pipeline failure.** It
+  exits 0 now, with a `backend_unreachable` error line. The distinction
+  matters because a non-zero stage sets the whole pass's exit code, and
+  `/status` reads that as the voice-memo pipeline being broken — when in
+  fact the memos were fetched, transcribed and ingested, and only their
+  annotation is late. The error line still reaches `/status`'s problem
+  list, which is the surface that describes it correctly. Whatever was
+  classified before the failure is kept: both passes write per item.
+
+**The store gained a second writer process here.** `inbox.py` used to
+document itself as single-writer — the server alone touching the file —
+and `localai-workflow` had already quietly made that false; scheduling
+it turns an occasional hand-run into a writer firing alongside the
+server every fifteen minutes. Appends now take an exclusive `flock` and
+reads a shared one. Said plainly: **no failure was observed without it.**
+Eight processes writing 70KB records concurrently produced no torn line,
+because a single `write()` to a regular file opened `O_APPEND` is atomic
+here. The lock is the difference between safety that is stated and
+safety that happens to hold.
+
 ### What has already been done to an item
 
 **Three questions, three fields.** `lane` is where an item sits, `read` is
@@ -549,9 +601,9 @@ present" and "just arrived" identically, so the backlog sitting on disk
 is ingested by the same code path as tomorrow's arrivals, with no
 separate backfill mode and nothing missed while nothing was running.
 
-Wire it as a third stage in `vmpipeline.sh` (it emits one JSON object per
+It is the third stage of `vmpipeline.sh` (it emits one JSON object per
 line on stderr and keeps stdout empty, which is what that script's tagger
-expects), or run it by hand.
+expects), followed by `triage` and `propose` — see *Scheduled* above.
 
 **Identity.** `POST /inbox/ingest` hashes the transcript text
 (sha256, stripped, not normalised) and refuses a second copy of content

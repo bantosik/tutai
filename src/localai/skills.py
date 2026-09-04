@@ -72,6 +72,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -83,8 +84,47 @@ from localai.wake_listener import CaptureProfile
 logger = logging.getLogger(__name__)
 
 
-def _log(msg: str) -> None:
+def _default_reporter(level: str, msg: str) -> None:
     print(f"[skills] {msg}", file=sys.stderr, flush=True)
+
+
+_reporter: Callable[[str, str], None] = _default_reporter
+
+
+def set_reporter(fn: Callable[[str, str], None]) -> None:
+    """Choose the shape and volume of this module's own log lines.
+
+    Set once by an entry point, the way logging is configured elsewhere.
+    The menu app and the server want `[skills] …` in a log a person
+    reads, inventory included; a CLI whose stderr is consumed by a
+    machine wants its own shape, and — running unattended every fifteen
+    minutes — wants the inventory dropped.
+
+    That is not cosmetic for `localai-workflow`. Its output goes through
+    vmpipeline's tagger, which wraps anything that is not a JSON object
+    as `level: error`, so the registry announcing its skills in plain
+    text would read as a fault on /status for ever; and repeated
+    verbatim every pass, it would add three quarters of a million bytes
+    a year to a log whose whole design is that a clean pass writes
+    nothing.
+
+    Hence two levels rather than one. `info` is inventory — which skills
+    loaded, which are inactive. `warning` is something a person should
+    look at: a parse error, a missing permission, a deprecated field. A
+    quiet consumer may drop the first; nothing should drop the second.
+    """
+    global _reporter
+    _reporter = fn
+
+
+def _log(msg: str) -> None:
+    """Inventory. Routine by definition — this is what loaded."""
+    _reporter("info", msg)
+
+
+def _warn(msg: str) -> None:
+    """Something a person should look at."""
+    _reporter("warning", msg)
 
 
 # Permission requirements per dispatch kind. Skills must declare these in
@@ -306,7 +346,7 @@ def parse_skill_file(path: Path) -> Skill:
     if _SPEC_NAME_RE.match(name):
         pass  # spec-compliant kebab-case
     elif _LEGACY_NAME_RE.match(name):
-        _log(
+        _warn(
             f"deprecated: {path.name} uses snake_case name {name!r}; "
             f"rename to kebab-case per https://agentskills.io/specification"
         )
@@ -327,7 +367,7 @@ def parse_skill_file(path: Path) -> Skill:
     if "<" in description or ">" in description:
         # Spec §3.1: prompt-injection guard. Warn, don't fail — some skills
         # legitimately use angle brackets (e.g. "<url>") in their human text.
-        _log(f"warning: {path.name} description contains '<' or '>' — prompt-injection risk")
+        _warn(f"warning: {path.name} description contains '<' or '>' — prompt-injection risk")
 
     license_str = fm.get("license")
     license_str = license_str.strip() if isinstance(license_str, str) and license_str.strip() else None
@@ -411,7 +451,7 @@ def parse_skill_file(path: Path) -> Skill:
     capture = _parse_capture(_field("capture"), CaptureProfile(silence_s=4.0, max_s=180.0))
 
     if legacy_keys_used:
-        _log(
+        _warn(
             f"deprecated: {path.name} reads {sorted(set(legacy_keys_used))} from "
             f"top-level; nest under metadata.localai per Agent Skills spec §5"
         )
@@ -665,15 +705,15 @@ class SkillRegistry:
                 new_vault_skills[(vault, skill.name)] = skill
                 missing = skill.missing_permissions()
                 if missing:
-                    _log(f"warning: skill {vault}/{skill.name!r} missing permissions: {sorted(missing)}")
+                    _warn(f"warning: skill {vault}/{skill.name!r} missing permissions: {sorted(missing)}")
                 _resolve_requires(skill)
                 continue
             if skill.name in new_skills and skill.source_path != new_skills[skill.name].source_path:
-                _log(f"override {skill.name}: {new_skills[skill.name].source_path} → {p}")
+                _warn(f"override {skill.name}: {new_skills[skill.name].source_path} → {p}")
             new_skills[skill.name] = skill
             missing = skill.missing_permissions()
             if missing:
-                _log(f"warning: skill {skill.name!r} missing permissions: {sorted(missing)}")
+                _warn(f"warning: skill {skill.name!r} missing permissions: {sorted(missing)}")
             # Phase 2: resolve declared requires (bins on PATH, env vars).
             # Marks the skill inactive if anything is missing AND surfaces
             # the user-runnable install command from `install:` if present.
@@ -716,7 +756,7 @@ class SkillRegistry:
         for name, reason in inactive:
             _log(f"inactive: {name} ({reason})")
         for err in errors:
-            _log(f"parse error: {err}")
+            _warn(f"parse error: {err}")
 
     def _watch_loop(self) -> None:
         """Daemon thread: poll mtimes, reload on any change. Polling
@@ -816,5 +856,5 @@ def _resolve_requires(skill: Skill) -> None:
     if missing_bins and skill.install:
         for step in skill.install:
             hint = _format_install_hint(step)
-            _log(f"skill {skill.name!r} install hint: {hint}")
+            _warn(f"skill {skill.name!r} install hint: {hint}")
             break  # one hint per skill is enough; user can read SKILL.md for alternatives

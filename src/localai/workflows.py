@@ -40,6 +40,7 @@ import httpx
 from localai.config import AppConfig, VaultConfig, load_config
 from localai.inbox import InboxStore
 from localai.llm_remote import resolve_llm_backend
+from localai import skills as skills_module
 from localai.skills import Skill, SkillRegistry, vault_skill_dirs
 from localai.vault import VaultWriteError, write_note
 
@@ -83,6 +84,39 @@ def log(level: str, event: str, **extra: Any) -> None:
             "level": level, "event": event, **extra}
     sys.stderr.write(json.dumps(line, ensure_ascii=False) + "\n")
     sys.stderr.flush()
+
+
+def quiet_reporter(level: str, msg: str) -> None:
+    """The skill registry's lines, for an unattended pass.
+
+    Its inventory is dropped and its warnings are kept. Both passes run
+    on a fifteen-minute timer and a quiet one must stay quiet — the same
+    contract `localai-ingest` holds, and the property the whole log
+    depends on: a clean pass writes nothing, so anything in there is
+    worth reading.
+    """
+    if level != "info":
+        log(level, "skills", detail=msg)
+
+
+def unreachable(ep: Any, exc: Exception, *, done: int) -> None:
+    """Report a classifier backend that did not answer, and stop the pass.
+
+    Logged loudly, but the process still exits 0. The distinction is the
+    point: as a vmpipeline stage, a non-zero exit sets the whole pass's
+    exit code, and /status reads that as *the voice-memo pipeline is
+    broken*. An inference server that is asleep does not break the
+    pipeline — memos were still fetched, transcribed and ingested; only
+    their annotation is missing, and the next fire adds it. The error
+    line carries that fact to /status's problem list, which is the
+    surface that describes it correctly.
+
+    Whatever was classified before the failure is already recorded: both
+    passes write per item, so a broken pass loses no work and the
+    remainder simply re-selects.
+    """
+    log("error", "backend_unreachable", url=getattr(ep, "url", None),
+        detail=f"{type(exc).__name__}: {exc}", completed=done)
 
 
 # ── classification ───────────────────────────────────────────────────────
@@ -145,13 +179,17 @@ def triage(config: AppConfig, store: InboxStore, limit: int) -> int:
     with httpx.Client(timeout=120.0) as client:
         for item in pending:
             text = (item.get("response") or "")[:CLASSIFY_CHARS]
-            gate = _choice(client, ep, model, STAGE_A_SYSTEM, text, KEEP_LABELS)
-            # A memo the gate drops is still routed to "none" and kept. It
-            # stays in the library, searchable, for ever; `noise` means
-            # "do not propose this", never "delete this".
-            vault = "none"
-            if gate == "keep":
-                vault = _choice(client, ep, model, system_b, text, options_b)
+            try:
+                gate = _choice(client, ep, model, STAGE_A_SYSTEM, text, KEEP_LABELS)
+                # A memo the gate drops is still routed to "none" and kept.
+                # It stays in the library, searchable, for ever; `noise`
+                # means "do not propose this", never "delete this".
+                vault = "none"
+                if gate == "keep":
+                    vault = _choice(client, ep, model, system_b, text, options_b)
+            except httpx.HTTPError as exc:
+                unreachable(ep, exc, done=done)
+                break
             store.update(item["id"], gate=gate, vault=vault)
             done += 1
     return done
@@ -383,12 +421,17 @@ def propose(config: AppConfig, store: InboxStore, registry: SkillRegistry,
                 pending = pending[:limit]
             for item in pending:
                 text = (item.get("response") or "")[:CLASSIFY_CHARS]
-                answer = _choice(client, ep, model, system, text, ["yes", "no"])
+                try:
+                    answer = _choice(client, ep, model, system, text, ["yes", "no"])
+                except httpx.HTTPError as exc:
+                    unreachable(ep, exc, done=asked)
+                    return asked
                 store.record_proposal(item["id"], workflow=skill.name,
                                       proposed=answer == "yes",
                                       vault=skill.vault, version=version)
                 asked += 1
-            log("info", "proposed_over", workflow=skill.name, asked=len(pending))
+            if pending:
+                log("info", "proposed_over", workflow=skill.name, asked=len(pending))
     return asked
 
 
@@ -725,19 +768,28 @@ def main() -> int:
                          "matches; a changed prompt re-selects on its own")
     args = ap.parse_args()
 
+    # This CLI's stderr is a machine surface — one JSON object per line —
+    # and, scheduled, an unattended one. The skill registry writes its own
+    # plain-text lines there, so it is told both the shape and the volume
+    # before anything constructs it: its inventory is dropped, its
+    # warnings are not.
+    skills_module.set_reporter(quiet_reporter)
+
     config = load_config()
     store = InboxStore(config.data_logging.dir)
 
     if args.command == "triage":
         n = triage(config, store, args.limit)
-        log("info", "triaged", count=n)
+        if n:
+            log("info", "triaged", count=n)
         return 0
 
     registry = SkillRegistry(watch=False, vault_dirs=vault_skill_dirs())
 
     if args.command == "propose":
         n = propose(config, store, registry, args.limit)
-        log("info", "asked", count=n)
+        if n:
+            log("info", "asked", count=n)
         return 0
 
     found = False

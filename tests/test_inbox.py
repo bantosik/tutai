@@ -389,3 +389,44 @@ def test_a_stage_output_survives_to_be_reused(tmp_path: Path) -> None:
                        output="zettlekasten:20260825181507-petle.md")
     rec = store.items()[0]["stages"]["idea-note"]
     assert rec["output"].split(":", 1)[1] == "20260825181507-petle.md"
+
+
+# ── two processes, one journal ───────────────────────────────────────────
+
+_WRITER = """
+import sys
+from localai.inbox import InboxStore
+store = InboxStore(sys.argv[1])
+for i in range(30):
+    store.add(skill="w" + sys.argv[2], transcript="x" * 9000, snippet="",
+              response="y" * 9000)
+"""
+
+
+@pytest.mark.slow
+def test_three_processes_share_one_journal(tmp_path):
+    """The store stopped having a single writer when `localai-workflow`
+    started opening it directly, and scheduling that CLI turned an
+    occasional hand-run into a writer firing alongside the server every
+    fifteen minutes.
+
+    This pins the arrangement, not the lock. It passes without the flock
+    too — a single `write()` to a regular file opened `O_APPEND` is
+    atomic on macOS, and eight processes writing 70KB records could not
+    be made to tear one. What it catches is a future op that stops being
+    one write, or a reader that stops folding what a concurrent writer
+    left behind.
+    """
+    import subprocess
+    import sys
+
+    procs = [subprocess.Popen([sys.executable, "-c", _WRITER, str(tmp_path), str(n)])
+             for n in range(3)]
+    for p in procs:
+        assert p.wait(timeout=120) == 0
+
+    raw = (tmp_path / "inbox.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(raw) == 90
+    for line in raw:
+        json.loads(line)          # a torn line raises here
+    assert len(InboxStore(tmp_path).items()) == 90
