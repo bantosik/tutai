@@ -691,6 +691,28 @@ because a single `write()` to a regular file opened `O_APPEND` is atomic
 here. The lock is the difference between safety that is stated and
 safety that happens to hold.
 
+### The edges, and what a run cost
+
+Both ends of the edge were already stored, and **neither was ever read**:
+`stages[<workflow>].output` is `inbox:<id>` or `<vault>:<path>`, and
+`derived_from` on the produced item names what it came from. Written and
+discarded is how a link stops existing in practice — a `key-points`
+result sat in the library with no way back to the memo it read.
+
+The inbox now renders both. A forward link to an inbox item is
+navigable; `<vault>:<path>` is shown as text, because a browser cannot
+open a file and pretending otherwise is worse than plain code. Jumping
+clears whatever is hiding the target — a derived item usually sits in a
+different lane from its source, and an active search or skill filter
+excludes it — otherwise the click looks broken.
+
+**`seconds` and `chars` are now on the stage record.** The run registry
+knows both and dies with the server process, and the spread is the main
+thing worth knowing about a generative workflow: 7.7s for `key-points`
+on haiku against 704s for `class-note` on the local 32B. Recorded on
+every terminal outcome including `rejected`, because a reject that took
+twelve minutes is worth seeing.
+
 ### What has already been done to an item
 
 **Three questions, three fields.** `lane` is where an item sits, `read` is

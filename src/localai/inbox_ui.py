@@ -123,6 +123,15 @@ INBOX_HTML = """<!DOCTYPE html>
                   background: transparent; border: 1px solid #ddd; }
   button.anyway:hover:not(:disabled) { color: #333; border-color: #999; }
   .anyway-note { font-size: 11px; color: #888; margin-left: 4px; }
+  a.jump { color: #3b7bc4; text-decoration: none; border-bottom: 1px dotted #9bc; }
+  a.jump:hover { border-bottom-style: solid; }
+  .gone { color: #b08; font-size: 11px; }
+  .stage.jumpable { cursor: pointer; }
+  .stage.jumpable:hover { filter: brightness(0.92); }
+  /* Long enough to find the row after the scroll, short enough not to
+     linger once you have. */
+  .flash { animation: flash 1.2s ease-out; }
+  @keyframes flash { from { background: #4a90e240; } to { background: transparent; } }
   .stages-detail { font-size: 12px; color: #888; margin: 6px 0; }
   .stages-detail code { font-size: 11px; }
   table.lib tr.x td { padding: 0 0 10px; }
@@ -354,10 +363,16 @@ function elapsed(run) {
 
 function stageChips(i) {
   const st = i.stages || {};
-  const done = Object.keys(st).sort().map(name =>
-    `<span class="stage ${esc(st[name].status)}" title="${esc(name)}: ` +
-    `${esc(st[name].status)}${st[name].output ? " → " + esc(st[name].output) : ""}">` +
-    `${esc(name)}</span>`).join("");
+  const done = Object.keys(st).sort().map(name => {
+    const r = st[name];
+    const to = String(r.output || "").startsWith("inbox:") ? r.output.slice(6) : "";
+    const go = to && linkedItem(to);
+    return `<span class="stage ${esc(r.status)}${go ? " jumpable" : ""}" ` +
+      `title="${esc(name)}: ${esc(r.status)}` +
+      `${r.output ? " → " + esc(r.output) : ""}${go ? " (click to open)" : ""}"` +
+      `${go ? ` onclick="event.stopPropagation();focusItem('${to}')"` : ""}>` +
+      `${esc(name)}</span>`;
+  }).join("");
   // The chip is the button. Burying the only way to take an offer behind
   // a row expand made a feature that exists invisible.
   const offers = openOffers(i).map(n => {
@@ -376,7 +391,8 @@ function stagesDetail(i) {
   const offers = openOffers(i);
   const names = Object.keys(st).sort();
   const anyManual = Object.keys(CATALOG).some(n => CATALOG[n].manual);
-  if (!names.length && !offers.length && !anyManual) return "";
+  if (!names.length && !offers.length && !anyManual &&
+      !(i.derived_from || []).length) return "";
   const offerLines = offers.map(n => {
     const p = i.proposals[n] || {};
     const r = runFor(i.id, n);
@@ -411,22 +427,97 @@ function stagesDetail(i) {
   const manualLine = manual.length
     ? [`<span class="anyway-label">run anyway</span> ` + manual.join(" ")] : [];
 
-  return `<div class="stages-detail">` + offerLines.concat(manualLine).concat(names.map(n => {
+  const done = names.map(n => {
     const r = st[n];
     const bits = [`<span class="stage ${esc(r.status)}">${esc(n)}</span>`];
-    if (r.output) bits.push(`→ <code>${esc(r.output)}</code>`);
-    if (r.prompt_version) bits.push(`prompt <code>${esc(r.prompt_version)}</code>`);
+    if (r.output) bits.push("→ " + outputHtml(r.output));
+    // What it cost. Recorded on the item because the run registry knows
+    // it and dies with the server, and the spread is wide: 8s to 704s.
+    const cost = [];
+    if (r.seconds != null) cost.push(fmtSeconds(r.seconds));
+    if (r.chars != null) cost.push(`${r.chars} chars`);
+    if (cost.length) bits.push(cost.join(", "));
     if (r.model) bits.push(esc(r.model));
+    if (r.prompt_version) bits.push(`prompt <code>${esc(r.prompt_version)}</code>`);
     if (r.ts) bits.push(new Date(r.ts).toLocaleString());
     if (r.detail) bits.push(`— ${esc(r.detail)}`);
     return bits.join(" · ");
-  })).join("<br>") + `</div>`;
+  });
+  return `<div class="stages-detail">` +
+         fromLines(i).concat(offerLines, manualLine, done).join("<br>") + `</div>`;
+}
+
+function fmtSeconds(s) {
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(Math.round(s % 60)).padStart(2, "0")}s`;
+}
+
+// The other end of the edge. Without it a derived item is an orphan on
+// the page: "key-points" with no way back to the memo it read.
+function fromLines(i) {
+  const from = (i.derived_from || []).map(id => {
+    const target = linkedItem(id);
+    return target
+      ? `<a href="#" class="jump" onclick="event.preventDefault();focusItem('${id}')">` +
+        `${esc(itemLabel(target))}</a>`
+      : `<code>${esc(id)}</code> <span class="gone">(deleted)</span>`;
+  });
+  if (!from.length) return [];
+  return [`<span class="anyway-label">from</span> ` + from.join(", ")];
 }
 
 function previewText(i) {
   const cards = parseCards(i.response);
   const raw = cards ? cards.map(c => c.front).join(" · ") : (i.response || "");
   return raw.replace(/\\s+/g, " ").trim();
+}
+
+// Both ends of the edge were already stored and neither was ever read:
+// `stages[<workflow>].output` is "inbox:<id>" or "<vault>:<path>", and
+// `derived_from` on the produced item names what it came from. Written
+// and discarded is how a link stops existing in practice.
+function linkedItem(id) {
+  return ITEMS.find(i => i.id === id) || null;
+}
+
+function itemLabel(i) {
+  return `${i.skill} · ${previewText(i).slice(0, 60)}`;
+}
+
+// Jumping has to clear whatever is hiding the target, or the click looks
+// broken: a derived item usually sits in a different lane from its
+// source, and any active search or skill filter can exclude it.
+function focusItem(id) {
+  const target = linkedItem(id);
+  if (!target) return;
+  if (LANE !== "all" && target.lane !== LANE) LANE = target.lane;
+  const sel = document.getElementById("skillFilter");
+  if (sel.value !== "all" && sel.value !== target.skill) sel.value = "all";
+  if (SEARCH && !haystack(target).includes(SEARCH)) {
+    SEARCH = "";
+    document.getElementById("q").value = "";
+  }
+  EXPANDED.add(id);
+  renderTabs();
+  render();
+  const row = document.getElementById("i-" + id);
+  if (row) {
+    row.scrollIntoView({behavior: "smooth", block: "center"});
+    row.classList.add("flash");
+    setTimeout(() => row.classList.remove("flash"), 1200);
+  }
+}
+
+// "inbox:<id>" is navigable; "<vault>:<path>" is a file on disk, so it is
+// shown rather than linked — a browser cannot open it and pretending
+// otherwise is worse than plain text.
+function outputHtml(output) {
+  const raw = String(output || "");
+  if (!raw.startsWith("inbox:")) return `<code>${esc(raw)}</code>`;
+  const id = raw.slice(6);
+  const target = linkedItem(id);
+  if (!target) return `<code>${esc(raw)}</code> <span class="gone">(deleted)</span>`;
+  return `<a href="#" class="jump" onclick="event.preventDefault();focusItem('${id}')">` +
+         `${esc(itemLabel(target))}</a>`;
 }
 
 function toggleRow(id) {
@@ -436,7 +527,8 @@ function toggleRow(id) {
 
 function tableHtml(items) {
   return `<table class="lib">` + items.map(i => {
-    const row = `<tr class="r${i.read ? "" : " unread"}" onclick="toggleRow('${i.id}')">` +
+    const row = `<tr id="i-${i.id}" class="r${i.read ? "" : " unread"}" ` +
+      `onclick="toggleRow('${i.id}')">` +
       `<td class="c-dot" title="${i.read ? "mark unread" : "mark read"}" ` +
       `onclick="event.stopPropagation();patch('${i.id}',{read:${!i.read}})">` +
       `${i.read ? "○" : "●"}</td>` +
@@ -471,7 +563,7 @@ function cardHtml(i) {
     // Same rule as the table: when it happened, not when we noticed.
     const when = new Date(whenOf(i)).toLocaleString();
     return `
-    <div class="row ${i.read ? "" : "unread"}${i.starred ? " starred" : ""}">
+    <div id="i-${i.id}" class="row ${i.read ? "" : "unread"}${i.starred ? " starred" : ""}">
       <div class="meta">
         <button class="dot" title="${i.read ? "mark unread" : "mark read"}"
                 onclick="patch('${i.id}',{read:${!i.read}})">${i.read ? "○" : "●"}</button>

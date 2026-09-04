@@ -32,6 +32,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 import uuid
 from typing import Any
 
@@ -757,6 +758,7 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
             written += 1
             continue
         run_id = uuid.uuid4().hex[:12]
+        started = time.monotonic()
         reject = [str(p) for p in (skill.dispatch.get("reject") or [])]
         content = _strip_fence(_llm(config, skill, prompt))
         tripped = rejected_by(content, reject)
@@ -772,7 +774,9 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
             for item in group:
                 store.record_stage(item["id"], stage=skill.name, status="rejected",
                                    run=run_id, prompt_version=version, model=model,
-                                   detail=f"reject pattern {tripped}")
+                                   detail=f"reject pattern {tripped}",
+                                   seconds=round(time.monotonic() - started, 1),
+                                   chars=len(content))
             continue
         # Text the workflow wants in the note but does not want *written*.
         # A class note ends with the raw transcript, and having the model
@@ -815,7 +819,9 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
             for item in group:
                 store.record_stage(item["id"], stage=skill.name, status="ok",
                                    run=run_id, prompt_version=version, model=model,
-                                   output=f"inbox:{proposal['id']}", detail=by_hand)
+                                   output=f"inbox:{proposal['id']}", detail=by_hand,
+                                   seconds=round(time.monotonic() - started, 1),
+                                   chars=len(content))
             log("info", "proposed", id=proposal["id"], from_items=len(group),
                 chars=len(content))
             written += 1
@@ -876,6 +882,7 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
                 # vault-qualified, because a path alone does not say which
                 # vault it is in and two vaults may hold the same one.
                 output=f"{vault.name}:{rel}", detail=by_hand,
+                seconds=round(time.monotonic() - started, 1), chars=len(content),
             )
         log("info", "wrote", path=rel, memos=len(group),
             committed=res.committed, sha=(res.sha or "")[:12],

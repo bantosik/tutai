@@ -430,3 +430,29 @@ def test_three_processes_share_one_journal(tmp_path):
     for line in raw:
         json.loads(line)          # a torn line raises here
     assert len(InboxStore(tmp_path).items()) == 90
+
+
+# ── what a stage cost ────────────────────────────────────────────────────
+
+def test_a_stage_records_what_the_run_cost(tmp_path):
+    """The run registry knows the duration and dies with the server
+    process. Without it on the item, the difference between a workflow
+    that took 8 seconds and one that took 704 is unanswerable an hour
+    later — and that spread is the main thing worth knowing."""
+    store = InboxStore(tmp_path)
+    item = store.add(skill="ingest", transcript="t", snippet="", response="r",
+                     source="memo")
+    assert store.record_stage(item["id"], stage="key-points", status="ok",
+                              seconds=7.7, chars=1373)
+    stage = store.items()[0]["stages"]["key-points"]
+    assert stage["seconds"] == 7.7
+    assert stage["chars"] == 1373
+
+
+def test_cost_is_optional_and_old_records_keep_working(tmp_path):
+    store = InboxStore(tmp_path)
+    item = store.add(skill="ingest", transcript="t", snippet="", response="r",
+                     source="memo")
+    store.record_stage(item["id"], stage="class-note", status="ok")
+    stage = store.items()[0]["stages"]["class-note"]
+    assert "seconds" not in stage and "chars" not in stage

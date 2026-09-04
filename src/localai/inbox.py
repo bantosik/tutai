@@ -134,7 +134,13 @@ _PROPOSAL_FIELDS = ("ts", "proposed", "vault", "version", "why")
 # prompt text rather than declared, so it cannot go stale: change the
 # prompt and the version changes with it, which is what makes "which
 # items predate this prompt" answerable at all.
-_STAGE_FIELDS = ("ts", "run", "status", "prompt_version", "model", "output", "detail")
+# `seconds` and `chars` are what the run cost. The run registry knows both
+# and dies with the server process, so without recording them here the
+# spread between a workflow that took 8s and one that took 704s is
+# unanswerable an hour later — and that spread is the main thing worth
+# knowing about a generative workflow.
+_STAGE_FIELDS = ("ts", "run", "status", "prompt_version", "model", "output",
+                 "detail", "seconds", "chars")
 VALID_STAGE_STATUSES = ("ok", "rejected", "failed")
 
 # Pre-lane items carry only `status`. Everything the old inbox held was
@@ -268,6 +274,8 @@ class InboxStore:
         model: str | None = None,
         output: str | None = None,
         detail: str | None = None,
+        seconds: float | None = None,
+        chars: int | None = None,
     ) -> bool:
         """Record that a stage ran against this item.
 
@@ -286,7 +294,9 @@ class InboxStore:
             "stage": stage, "status": status,
         }
         for key, value in (("run", run), ("prompt_version", prompt_version),
-                           ("model", model), ("output", output), ("detail", detail)):
+                           ("model", model), ("output", output),
+                           ("detail", detail), ("seconds", seconds),
+                           ("chars", chars)):
             if value:
                 rec[key] = value
         self._append(rec)
