@@ -25,6 +25,20 @@ metadata:
       kind: llm
       inputs: [transcript, clipboard]
       output: clipboard+notification
+      # Also runnable on an inbox item, and note the different slot:
+      # this prompt reads the description straight out of {transcript}
+      # ("OPIS UZYTKOWNIKA"), treating {clipboard} as surrounding
+      # context. A memo describing a pattern without knowing its name is
+      # the exact shape it wants.
+      workflow: true
+      item_as: transcript
+      group: item
+      # Durable output nobody has to act on -- not an open decision.
+      lane: library
+      # Offered by hand, never proposed: "could key points apply to this
+      # memo" is yes for almost any of them, so asking a classifier
+      # per item would buy noise at one model call each.
+      propose: false
     permissions:
       - llm.complete
       - clipboard.read

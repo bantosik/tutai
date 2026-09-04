@@ -459,7 +459,8 @@ def _run(monkeypatch, tmp_path, skill, items, **kw):
 
 
 def _wf(**dispatch):
-    skill = _skill(select={"vault": "any"}, group="item", output="inbox", **dispatch)
+    dispatch.setdefault("output", "inbox")
+    skill = _skill(select={"vault": "any"}, group="item", **dispatch)
     skill.name, skill.body, skill.vault = "w", "PROMPT {memos}", None
     return skill
 
@@ -505,7 +506,7 @@ def test_override_relaxes_the_proposal_and_records_that_it_did(monkeypatch, tmp_
     monkeypatch.setattr(workflows, "selectable", lambda *a, **k: [])
     seen = _run(monkeypatch, tmp_path, _wf(), [item], only_item="a", override=True)
     assert seen["n"] == 1
-    assert seen["stage"]["detail"] == "run by hand; not proposed for this item"
+    assert seen["stage"]["detail"] == "run by hand"
 
 
 def test_override_does_not_relax_the_loop_guard(tmp_path):
@@ -517,3 +518,76 @@ def test_override_does_not_relax_the_loop_guard(tmp_path):
     skill = _wf()
     agent = _memo("a", "20231013 190000", source="agent")
     assert proposable([agent], skill) == []
+
+
+# ── a voice skill run on an inbox item ───────────────────────────────────
+
+def test_the_item_fills_the_slot_the_skill_names(monkeypatch, tmp_path):
+    """Which slot differs per skill and guessing gets one of them wrong:
+    key-points reads its material from {clipboard} and treats
+    {transcript} as the command, name-concept reads the description
+    straight out of {transcript}."""
+    from localai.workflows import item_slots
+
+    skill = _skill(inputs=["transcript", "clipboard"], item_as="clipboard")
+    assert item_slots(skill, [{"response": "the memo"}]) == {
+        "clipboard": "the memo", "transcript": ""}
+
+    skill = _skill(inputs=["transcript", "clipboard"], item_as="transcript")
+    assert item_slots(skill, [{"response": "the memo"}]) == {
+        "clipboard": "", "transcript": "the memo"}
+
+
+def test_a_workflow_that_names_no_slot_is_untouched(monkeypatch):
+    from localai.workflows import item_slots
+
+    assert item_slots(_skill(inputs=["transcript"]), [{"response": "x"}]) == {}
+
+
+def test_an_empty_slot_beats_a_literal_placeholder(monkeypatch, tmp_path):
+    """An unknown placeholder is deliberately left visible, so a skill's
+    own inputs have to be emptied explicitly — otherwise the model is
+    handed the literal text `{clipboard}`."""
+    skill = _wf(item_as="clipboard")
+    skill.dispatch["inputs"] = ["transcript", "clipboard"]
+    skill.body = "CMD: {transcript}\nTEXT: {clipboard}\nUNKNOWN: {teacher}"
+    item = _memo("a", "20231013 190000")
+    item["response"] = "memo text"
+    seen = _run(monkeypatch, tmp_path, skill, [item])
+    assert seen["prompt"] == "CMD: \nTEXT: memo text\nUNKNOWN: {teacher}"
+
+
+def test_a_skill_with_no_workflow_sink_writes_to_the_inbox(monkeypatch, tmp_path):
+    """A built-in declares `clipboard+notification` for its voice path.
+    Neither exists here — no clipboard to write to, nobody to notify."""
+    skill = _wf(item_as="clipboard", output="clipboard+notification", lane="library")
+    skill.dispatch["inputs"] = ["clipboard"]
+    seen = _run(monkeypatch, tmp_path, skill, [_memo("a", "20231013 190000")])
+    assert seen["written"]["lane"] == "library"
+    assert seen["written"]["source"] == "agent"
+
+
+def test_a_proposal_still_defaults_to_the_triage_lane(monkeypatch, tmp_path):
+    """`propose-vault` produces an open decision. Durable output landing
+    in `triage` would rebuild the bug the lanes split fixed."""
+    seen = _run(monkeypatch, tmp_path, _wf(), [_memo("a", "20231013 190000")])
+    assert seen["written"]["lane"] == "triage"
+
+
+def test_backend_is_a_route_not_always_a_model_id() -> None:
+    """Reading it as a model id sent the literal string "haiku" to oMLX,
+    which answered 404, and recorded `model: haiku` on the item."""
+    from localai.workflows import model_for
+
+    config = AppConfig()
+    assert model_for(config, _skill(**{})) == config.models.llm_remote_model
+
+    for backend, expected in (
+        ("haiku", config.models.llm_haiku_model),
+        ("gemma", config.models.llm_intent_fast_model),
+        ("default", config.models.llm_remote_model),
+        ("Some-Local-Model-4bit", "Some-Local-Model-4bit"),
+    ):
+        skill = _skill()
+        skill.backend = backend
+        assert model_for(config, skill) == expected, backend

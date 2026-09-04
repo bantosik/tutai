@@ -20,6 +20,21 @@ metadata:
       kind: llm
       inputs: [transcript, clipboard]
       output: clipboard+notification
+      # Also runnable on an inbox item (config workflows.manual). A
+      # spoken memo is exactly the material this is for: 10,000
+      # characters of thinking aloud, of which nine bullets are the
+      # point. The memo fills {clipboard}, which is where this prompt
+      # reads its material from; {transcript} is the command that asked
+      # for it, and there is none here.
+      workflow: true
+      item_as: clipboard
+      group: item
+      # Durable output nobody has to act on -- not an open decision.
+      lane: library
+      # Offered by hand, never proposed: "could key points apply to this
+      # memo" is yes for almost any of them, so asking a classifier
+      # per item would buy noise at one model call each.
+      propose: false
     permissions:
       - llm.complete
       - clipboard.read

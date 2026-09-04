@@ -293,7 +293,8 @@ def render_vaults(config: AppConfig) -> str:
 
 
 def render_prompt(body: str, *, date: str, memos: str, vaults: str = "",
-                  when: str = "", ident: str = "") -> str:
+                  when: str = "", ident: str = "",
+                  extra: dict[str, str] | None = None) -> str:
     """Substitute every placeholder a workflow body may use.
 
     `{date}` was missing once and the model, left to infer a format from
@@ -306,11 +307,48 @@ def render_prompt(body: str, *, date: str, memos: str, vaults: str = "",
     vault whose notes are stamped `created: 2025-12-11T17:51:43` needs
     the first; one whose filenames start `20251211175143` needs the
     second. Both supplied rather than inferred, for the same reason.
+
+    `extra` carries a voice skill's own input slots when one is run on an
+    inbox item — see `item_slots`. Those are *known* placeholders that
+    have no value here, which is a different thing from an unknown one,
+    so they are emptied rather than left visible.
     """
     for key, value in (("date", date), ("when", when), ("id", ident),
-                       ("memos", memos), ("vaults", vaults)):
+                       ("memos", memos), ("vaults", vaults),
+                       *sorted((extra or {}).items())):
         body = body.replace("{" + key + "}", value)
     return body
+
+
+def item_slots(skill: Skill, group: list[dict[str, Any]]) -> dict[str, str]:
+    """Fill a voice skill's input placeholders when it runs on an item.
+
+    A built-in skill is written for a spoken command over a clipboard
+    selection, and every one of its inputs — `{clipboard}`, `{selection}`,
+    `{transcript}`, `{frontmost}` — is absent when the same operation is
+    started from the inbox. Left alone they reach the model as the
+    literal text `{clipboard}`, because an unknown placeholder is
+    deliberately not expanded.
+
+    Which slot the item belongs in is the skill's own business, and it
+    genuinely differs: `key-points` reads its material from `{clipboard}`
+    and treats `{transcript}` as the command that asked for it, while
+    `name-concept` reads the description straight out of `{transcript}`.
+    Guessing one mapping for both would put the memo in the wrong slot for
+    one of them, so the skill says, under `dispatch.item_as`. Everything
+    else it declares as an input is emptied.
+
+    This is what lets one prompt serve two entry points. The alternative —
+    a second copy of the prompt with `{memos}` in it — is two things to
+    keep in step, and `key-points` is forty lines of tuned rules.
+    """
+    target = str(skill.dispatch.get("item_as") or "")
+    if not target:
+        return {}
+    slots = {str(name): "" for name in (skill.dispatch.get("inputs") or [])}
+    slots[target] = "\n\n".join(
+        (i.get("response") or "").strip() for i in group).strip()
+    return slots
 
 
 # ── proposing ────────────────────────────────────────────────────────────
@@ -524,13 +562,40 @@ def title_of(content: str) -> str:
 
 # ── running one workflow ─────────────────────────────────────────────────
 
-def _llm(config: AppConfig, skill: Skill, prompt: str) -> str:
-    ep = resolve_llm_backend(config.models)
-    model = config.models.llm_remote_model
+def model_for(config: AppConfig, skill: Skill) -> str:
+    """The model this workflow's generation will actually use.
+
+    `backend:` is a *route*, not always a model id. "haiku" names
+    Anthropic's cloud API and "gemma" the small local model; anything
+    else is taken literally as a model id on the local server.
+
+    Reading it as a model id was wrong in two places at once: the stage
+    record said `model: haiku`, and `_llm` sent "haiku" to oMLX, which
+    answered 404. It never showed because no workflow used the cloud
+    route until a built-in skill became runnable on an item.
+    """
+    if skill.backend == "haiku":
+        return config.models.llm_haiku_model
     if skill.backend == "gemma":
-        model = config.models.llm_intent_fast_model
-    elif skill.backend and skill.backend != "default":
-        model = skill.backend
+        return config.models.llm_intent_fast_model
+    if skill.backend and skill.backend != "default":
+        return skill.backend
+    return config.models.llm_remote_model
+
+
+def _llm(config: AppConfig, skill: Skill, prompt: str) -> str:
+    model = model_for(config, skill)
+    if skill.backend == "haiku":
+        # Same cloud route the voice path takes through /llm. Run in its
+        # own event loop because a workflow runs on a plain worker thread.
+        import asyncio
+
+        from localai.llm_anthropic import call_anthropic
+        return asyncio.run(call_anthropic(
+            config=config.models, prompt=prompt, system=None, model=model,
+            max_tokens=4000, temperature=0.2)).strip()
+
+    ep = resolve_llm_backend(config.models)
     headers = {"Content-Type": "application/json"}
     if ep.api_key:
         headers["Authorization"] = f"Bearer {ep.api_key}"
@@ -597,6 +662,12 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
     """
     version = prompt_version(skill.body)
     output_spec = str(skill.dispatch.get("output") or "vault")
+    if "vault" not in output_spec and "inbox" not in output_spec:
+        # A built-in skill declares the sinks its *voice* path uses —
+        # `clipboard+notification` — and neither exists here: there is no
+        # clipboard to write to and nobody to notify. Of the two sinks a
+        # workflow run has, only one is left.
+        output_spec = "inbox"
     if vault is None and "vault" in output_spec:
         log("error", "needs_a_vault", skill=skill.name,
             detail="a global workflow cannot write notes; declare output: inbox")
@@ -632,8 +703,10 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
 
     written = 0
     used: set[str] = set()
-    by_hand = "run by hand; not proposed for this item" if override else ""
-    model = skill.backend or config.models.llm_remote_model
+    # True whether the classifier declined or was never asked; which of
+    # those it was is already on the item, in `proposals`.
+    by_hand = "run by hand" if override else ""
+    model = model_for(config, skill)
     template = str(skill.dispatch.get("path") or "{date}.md")
     for group in groups:
         when = _when(group[0]) if group else ""
@@ -661,7 +734,8 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
         used.add(rel)
         prompt = render_prompt(skill.body, date=date, when=when, ident=ident,
                                memos=render_memos(group),
-                               vaults=render_vaults(config))
+                               vaults=render_vaults(config),
+                               extra=item_slots(skill, group))
         # Overwrite only where this workflow has produced something for
         # these items before. A fresh group must never clobber a note that
         # arrived some other way.
@@ -721,13 +795,19 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
                 memos=render_memos(group), vaults=render_vaults(config)).strip()
 
         if "inbox" in output_spec:
-            # A proposal, not content. It lands in `triage` because that
-            # is what the lane is for: an open decision that is the user's.
+            # Which lane depends on what the result *is*, and the two are
+            # genuinely different. `propose-vault` produces an open
+            # decision, which is what `triage` is for. `key-points` on a
+            # memo produces durable output nobody has to act on, which
+            # belongs in `library` — putting it in `triage` would rebuild
+            # the exact bug the lanes split fixed, an inbox of finished
+            # output indistinguishable from a backlog.
+            #
             # One item per run, not per finding — four separate rows for
             # one pass is four things to dismiss.
             proposal = store.add(
                 skill=skill.name, snippet="", transcript="", response=content,
-                source="agent", lane="triage",
+                source="agent", lane=str(skill.dispatch.get("lane") or "triage"),
                 derived_from=[i["id"] for i in group],
                 meta={"workflow": skill.name, "prompt_version": version,
                       "model": model, "from_items": len(group)},

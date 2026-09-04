@@ -43,6 +43,13 @@ OWNERS: dict[str, set[str]] = {
     "__main__.py": {MENUBAR},
     # server only
     "server.py": {SERVER},
+    # Both of these started as CLI-only and stopped being so when
+    # /workflows/run began importing them to take an offer from the
+    # inbox. Editing one and being told "no restart needed" left the
+    # server running the previous copy, which is a confusing way to
+    # debug: the fix is in the file and the failure is unchanged.
+    "workflows.py": {SERVER},
+    "vault.py": {SERVER},
     "server_main.py": {SERVER},
     "registers_ui.py": {SERVER},
     "composer.py": {SERVER},
@@ -66,8 +73,6 @@ NO_RESTART = {
     "doctor.py",
     "logscan.py",
     "ingest.py",
-    "workflows.py",
-    "vault.py",
 }
 
 LABELS = {MENUBAR: "com.localai.menubar", SERVER: "com.localai.server"}

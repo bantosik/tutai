@@ -22,6 +22,19 @@ metadata:
       kind: llm
       inputs: [transcript, clipboard]
       output: clipboard+notification
+      # Also runnable on an inbox item. Memos routinely contain "I
+      # should..." and never the concrete first step. This prompt already
+      # says "priorytet: SCHOWEK; jesli pusty -- uzyj GLOSU", so it
+      # degrades correctly with no spoken command.
+      workflow: true
+      item_as: clipboard
+      group: item
+      # Durable output nobody has to act on -- not an open decision.
+      lane: library
+      # Offered by hand, never proposed: "could key points apply to this
+      # memo" is yes for almost any of them, so asking a classifier
+      # per item would buy noise at one model call each.
+      propose: false
     permissions:
       - llm.complete
       - clipboard.read

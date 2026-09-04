@@ -87,7 +87,7 @@ After a code change to anything inside `src/localai/`:
 | What changed                         | Restart                                                    |
 |--------------------------------------|------------------------------------------------------------|
 | `app.py`, `wake_listener.py`, `pipeline.py`, `cli_dispatch.py`, `intent_prompts.py`, `datalog.py` | menu bar |
-| `server.py`, `registers_ui.py`, `composer.py`, `inbox.py`, `inbox_ui.py`, `intent_prompts.py`, anything imported by the server | server |
+| `server.py`, `registers_ui.py`, `composer.py`, `inbox.py`, `inbox_ui.py`, `intent_prompts.py`, `workflows.py`, `vault.py`, anything imported by the server | server |
 | `intent_prompts.py`, `registers.py`, `selection.py` (used by both) | both                          |
 | `clients/streamdeck/src/*`             | `cd clients/streamdeck && npm run pack && open com.localai.registers.streamDeckPlugin` (reinstalls the deck plugin) |
 | `~/.config/localai/config.yaml`      | both                                                       |
@@ -588,6 +588,52 @@ needs work.
 The UI keeps them apart: an offer is a blue chip in the row, `run anyway`
 is a quiet row in the detail view. Overruling a classifier should not
 look like taking up its suggestion.
+
+### A built-in voice skill, run on an inbox item
+
+`key-points`, `next-action` and `name-concept` are in `workflows.manual`
+and run on a memo, with **the same prompt as the voice path** — four
+lines of dispatch each and not one word of the body changed. The
+alternative was a second copy of the prompt written around `{memos}`, and
+`key-points` is forty lines of tuned rules: two copies is one of them
+quietly getting worse.
+
+Three things make one prompt serve both entry points:
+
+- **`item_as:`** names which of the skill's own input slots the item
+  fills, and it genuinely differs per skill: `key-points` reads its
+  material from `{clipboard}` and treats `{transcript}` as the command
+  that asked for it, while `name-concept` reads the description straight
+  out of `{transcript}`. One guessed mapping would put the memo in the
+  wrong slot for one of them. Everything else the skill declares under
+  `inputs` is emptied — those are *known* placeholders with no value
+  here, which is not the same as an unknown one, and leaving them alone
+  sends the model the literal text `{clipboard}`.
+- **The sink is derived.** A built-in declares `clipboard+notification`,
+  and neither exists on this path: there is no clipboard to write to and
+  nobody to notify. A workflow run has two sinks and with no vault only
+  one is left, so it writes to the inbox.
+- **`lane:`**, defaulting to `triage`. `propose-vault` produces an open
+  decision, which is what that lane is for; `key-points` produces durable
+  output nobody has to act on, which is `library`. Putting the second in
+  `triage` would rebuild the exact bug the lanes split fixed.
+
+They declare `propose: false`. "Could key points apply to this memo" is
+yes for nearly all of them, so asking a classifier per item would buy
+noise at one model call each — being in `workflows.manual` is the whole
+mechanism.
+
+**`backend:` is a route, not always a model id.** "haiku" means
+Anthropic's cloud API, "gemma" the small local model; anything else is a
+literal model id. `_llm` read it as a model id, so the first run of a
+built-in as a workflow sent the string `haiku` to oMLX and got a 404,
+and the stage record would have said `model: haiku`. `model_for()` now
+resolves the route, and both use it. Worth knowing what it means: these
+three send the memo transcript to Anthropic, which is a different data
+class from the clipboard snippets the voice path sends.
+
+Measured on one 10,000-character memo: 8.2s, 11.8s, 17.9s — against
+152-704s for the local 32B workflows.
 
 The one gap worth naming: a crash *between* the vault write and the stage
 record leaves a note no item claims, and a re-run would derive a fresh
