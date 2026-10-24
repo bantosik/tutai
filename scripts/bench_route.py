@@ -49,7 +49,7 @@ from typing import Any
 import httpx
 
 from localai.config import load_config
-from localai.llm_remote import resolve_llm_backend
+from localai.llm_remote import NO_THINKING, resolve_llm_backend
 
 LABELS = Path(__file__).parent / "route_eval_labels.json"
 TRANSCRIPTS = Path("~/VoiceMemoTranscripts").expanduser()
@@ -132,6 +132,7 @@ def _choice(
         "max_tokens": 16,
         "temperature": 0.0,
         "structured_outputs": {"choice": options},
+        "chat_template_kwargs": NO_THINKING,
     }
     t0 = time.monotonic()
     r = client.post(f"{url.rstrip('/')}/v1/chat/completions", json=body, headers=headers)

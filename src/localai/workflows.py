@@ -40,7 +40,7 @@ import httpx
 
 from localai.config import AppConfig, VaultConfig, load_config
 from localai.inbox import InboxStore
-from localai.llm_remote import resolve_llm_backend
+from localai.llm_remote import NO_THINKING, resolve_llm_backend
 from localai import skills as skills_module
 from localai.skills import Skill, SkillRegistry, vault_skill_dirs
 from localai.vault import VaultWriteError, write_note
@@ -147,7 +147,8 @@ def _choice(client: httpx.Client, ep: Any, model: str, system: str,
               "messages": [{"role": "system", "content": system},
                            {"role": "user", "content": user}],
               "max_tokens": 16, "temperature": 0.0,
-              "structured_outputs": {"choice": options}},
+              "structured_outputs": {"choice": options},
+              "chat_template_kwargs": NO_THINKING},
     )
     r.raise_for_status()
     raw = r.json()["choices"][0]["message"]["content"]
@@ -604,7 +605,8 @@ def _llm(config: AppConfig, skill: Skill, prompt: str) -> str:
         r = client.post(f"{ep.url.rstrip('/')}/v1/chat/completions", headers=headers,
                         json={"model": model,
                               "messages": [{"role": "user", "content": prompt}],
-                              "max_tokens": 4000, "temperature": 0.2})
+                              "max_tokens": 4000, "temperature": 0.2,
+                              "chat_template_kwargs": NO_THINKING})
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"].strip()
 

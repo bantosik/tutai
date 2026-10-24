@@ -53,6 +53,12 @@ from localai.timing import _emit, measure
 _OMLX_SETTINGS_PATH = Path("~/.omlx/settings.json").expanduser()
 _DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=600.0, write=30.0, pool=5.0)
 
+# Qwen3-family chat templates think unless told not to, and no caller here
+# wants it: a `choice` classifier capped at 16 tokens spends the whole budget
+# reasoning, and a 140-token answer became 1262 tokens and 40s. Sent on
+# every request; a template that never reads the flag (gemma) ignores it.
+NO_THINKING = {"enable_thinking": False}
+
 
 def strip_chat_end_tokens(s: str) -> str:
     """Constrained decoding (oMLX `choice`) stops on the chosen label, but
@@ -230,6 +236,7 @@ class _RemoteBackend:
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": stream,
+            "chat_template_kwargs": NO_THINKING,
         }
         return self._client.post(self._endpoint.chat_url, json=body, timeout=_DEFAULT_TIMEOUT)
 
@@ -282,6 +289,7 @@ class _RemoteBackend:
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
+            "chat_template_kwargs": NO_THINKING,
         }
         t0 = time.perf_counter()
         first_token_at: float | None = None

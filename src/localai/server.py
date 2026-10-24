@@ -49,7 +49,7 @@ from localai.intent_prompts import (
     stage_b_schema,
 )
 from localai.llm import LLMInference
-from localai.llm_remote import resolve_llm_backend, strip_chat_end_tokens as _strip_chat_end_tokens
+from localai.llm_remote import NO_THINKING, resolve_llm_backend, strip_chat_end_tokens as _strip_chat_end_tokens
 from localai.ocr import recognize_text
 from localai.stt import SpeechToText
 from localai.timing import _emit, measure
@@ -452,6 +452,7 @@ async def llm(req: LLMRequest) -> dict[str, Any]:
             "messages": messages,
             "max_tokens": req.max_tokens,
             "temperature": req.temperature,
+            "chat_template_kwargs": NO_THINKING,
         }
         with measure("llm.generate", backend="remote", model=req.model) as mt:
             async with httpx.AsyncClient(timeout=120.0, headers=headers) as c:
@@ -557,6 +558,7 @@ async def _oml_constrained(
         "max_tokens": max_tokens,
         "temperature": 0.0,
         "structured_outputs": constraint,
+        "chat_template_kwargs": NO_THINKING,
     }
     async with httpx.AsyncClient(timeout=30.0, headers=headers) as c:
         r = await c.post(f"{endpoint_url.rstrip('/')}/v1/chat/completions", json=body)
