@@ -1,6 +1,6 @@
 ---
 name: reply
-description: Drafts a reply to the message currently in the clipboard, with tone adapted to the frontmost app (Mail = formal, Slack/Messages/iMessage = casual, LinkedIn = semi-formal). Voice command states the intent (agreement, refusal, propose a time). Use when the user says "odpowiedz", "odpisz", "napisz odpowiedź", "draft reply", "reply to this", or "write a reply". Do NOT use if `translate`, `rephrase`, `fix-grammar`, `summarize-clipboard`, `ask`, `voice-note`, or `dictation` fits better.
+description: Drafts a reply to the message currently in the clipboard, with tone adapted to the frontmost app (Mail = formal, Slack/Messages/iMessage = casual, LinkedIn = semi-formal). Voice command states the intent (agreement, refusal, propose a time). Use when the user says "odpowiedz", "odpisz", "napisz odpowiedź", "draft reply", "reply to this", or "write a reply". Do NOT use if `translate`, `rephrase`, `clean-message`, `fix-grammar`, `summarize-clipboard`, `ask`, `voice-note`, or `dictation` fits better.
 license: MIT
 metadata:
   localai:
