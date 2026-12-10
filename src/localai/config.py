@@ -84,6 +84,44 @@ class WakeConfig:
 
 
 @dataclass
+class ButtonsConfig:
+    """Push-button capture: start a command without the wake word.
+
+    A binding is `mouse:<n>` — the CGEvent button number, so 2 is the
+    middle button, 3 the side "back" button, 4 the side "forward" one —
+    or `key:f13` … `key:f20`, for a mouse whose own software can only
+    send keystrokes. Empty string disables that button.
+
+    `dictation` starts a capture already marked as the `dictation_skill`
+    (its long profile from the first sample, no spoken trigger needed);
+    `command` starts an ordinary one that prefix detection and the
+    classifier decide, exactly as after the wake word. Pressing either
+    while a capture is running stops it.
+
+    `swallow` keeps a bound button's click from also reaching the app
+    under the cursor — otherwise a side button is also Back in the
+    browser. It needs the Accessibility grant LocalAI already has for
+    selection; without it the tap is listen-only and says so in the log.
+    """
+
+    enabled: bool = True
+    # F18/F19 by default: keys no keyboard has, so nothing else uses them,
+    # and a remapper (Karabiner-Elements, clients/karabiner/) turns a
+    # mouse button or a shortcut into one. Binding a side button directly
+    # (`mouse:3`) also works, but swallows Back/Forward everywhere.
+    dictation: str = "key:f18"
+    command: str = "key:f19"
+    dictation_skill: str = "dictation"
+    # Paste a button dictation at the cursor (it stays on the clipboard
+    # too). False = clipboard only, like a wake-word dictation.
+    dictation_paste: bool = True
+    # Silence that ends a button dictation; 0 = the skill's own (4s).
+    # 2s was tried and cut off thinking pauses mid-dictation.
+    dictation_silence_s: float = 0.0
+    swallow: bool = True
+
+
+@dataclass
 class DataLoggingConfig:
     """Append-only data capture for future model training/fine-tuning.
 
@@ -247,6 +285,7 @@ class AppConfig:
     models: ModelConfig = field(default_factory=ModelConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     wake: WakeConfig = field(default_factory=WakeConfig)
+    buttons: ButtonsConfig = field(default_factory=ButtonsConfig)
     data_logging: DataLoggingConfig = field(default_factory=DataLoggingConfig)
     feedback: FeedbackConfig = field(default_factory=FeedbackConfig)
     # Notes vaults available as routing destinations and write targets.
@@ -274,6 +313,7 @@ def _dict_to_config(data: dict) -> AppConfig:
     models = ModelConfig(**data.get("models", {}))
     audio = AudioConfig(**data.get("audio", {}))
     wake = WakeConfig(**data.get("wake", {}))
+    buttons = ButtonsConfig(**data.get("buttons", {}))
     data_logging = DataLoggingConfig(**data.get("data_logging", {}))
     feedback = FeedbackConfig(**data.get("feedback", {}))
     vaults = [VaultConfig(**v) for v in (data.get("vaults") or [])]
@@ -282,6 +322,7 @@ def _dict_to_config(data: dict) -> AppConfig:
         models=models,
         audio=audio,
         wake=wake,
+        buttons=buttons,
         data_logging=data_logging,
         feedback=feedback,
         vaults=vaults,

@@ -1,0 +1,140 @@
+{
+  "title": "LocalAI push buttons",
+  "rules": [
+    {
+      "description": "LocalAI: ⌃⌥D → F18 (dictation), ⌃⌥K → F19 (command)",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "d",
+            "modifiers": {
+              "mandatory": [
+                "control",
+                "option"
+              ]
+            }
+          },
+          "to": [
+            {
+              "key_code": "f18"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "k",
+            "modifiers": {
+              "mandatory": [
+                "control",
+                "option"
+              ]
+            }
+          },
+          "to": [
+            {
+              "key_code": "f19"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "EX-G: under-wheel button = modifier (click: ⌘C); with it 5 → ⌘V, 4 → Enter; alone 5 → F18 (LocalAI dictation), 4 → F19 (LocalAI command)",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "pointing_button": "button5"
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "exg_modifier",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "key_code": "v",
+              "modifiers": [
+                "left_command"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "pointing_button": "button4"
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "exg_modifier",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "key_code": "return_or_enter"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "pointing_button": "button3"
+          },
+          "to": [
+            {
+              "set_variable": {
+                "name": "exg_modifier",
+                "value": 1
+              }
+            }
+          ],
+          "to_after_key_up": [
+            {
+              "set_variable": {
+                "name": "exg_modifier",
+                "value": 0
+              }
+            }
+          ],
+          "to_if_alone": [
+            {
+              "key_code": "c",
+              "modifiers": [
+                "left_command"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "pointing_button": "button5"
+          },
+          "to": [
+            {
+              "key_code": "f18"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "pointing_button": "button4"
+          },
+          "to": [
+            {
+              "key_code": "f19"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

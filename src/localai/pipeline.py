@@ -297,6 +297,12 @@ def _pbcopy(text: str) -> None:
     subprocess.run(["pbcopy"], input=text, text=True, timeout=2.0, check=False)
 
 
+def _paste_clipboard() -> None:
+    from localai.textinsert import paste_clipboard
+
+    paste_clipboard()
+
+
 def _paste_at_cursor(text: str) -> None:
     # Quartz import is deferred: textinsert needs PyObjC, which the server
     # process doesn't have (and OUT-paste only makes sense in the menu app).
@@ -483,6 +489,23 @@ class Pipeline:
             profile=skill.capture,
             payload=_payload_from_skill(skill, match.pattern, match.prefix_match),
         )
+
+    def skill_match(self, name: str, paste: bool = False) -> TriggerMatch | None:
+        """The TriggerMatch a spoken trigger would have produced for skill
+        `name`, without one having been spoken — for a push button that
+        already says what the capture is. No pattern, so the dispatcher
+        keeps the whole transcript as the body rather than stripping a
+        prefix nobody said. None if the skill is unknown or inactive.
+
+        `paste` asks a dictation to land at the cursor rather than only on
+        the clipboard — what a button wants, since the hand that pressed
+        it is already where the text should go."""
+        skill = self._skills.get(name)
+        if skill is None or not skill.is_active:
+            return None
+        payload = _payload_from_skill(skill, None, "")
+        payload["paste"] = paste
+        return TriggerMatch(profile=skill.capture, payload=payload)
 
     def wants_selection_snapshot(self) -> bool:
         """True when any active kind:llm skill declares `selection` in its
@@ -821,8 +844,16 @@ class Pipeline:
                     _notify(f"LocalAI: {skill_name}", body[:80])
                 elif kind == "dictation":
                     subprocess.run(["pbcopy"], input=body, text=True, check=False)
-                    result = f"copied {len(body)} chars to clipboard"
-                    _notify(f"LocalAI: {skill_name}", body[:80])
+                    if payload.get("paste"):
+                        # Push-button dictation: type it where the cursor
+                        # is. The text stays on the clipboard too, so a
+                        # paste that landed nowhere costs one ⌘V, not the
+                        # dictation.
+                        _paste_clipboard()
+                        result = f"pasted {len(body)} chars at cursor"
+                    else:
+                        result = f"copied {len(body)} chars to clipboard"
+                        _notify(f"LocalAI: {skill_name}", body[:80])
                 elif kind == "llm":
                     result, spoke = self._handle_llm_skill(
                         skill_name=skill_name,

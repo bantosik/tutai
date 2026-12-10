@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import subprocess
@@ -149,6 +150,7 @@ class LocalAIApp(rumps.App):
         self.pipeline.registers.on_change = self._on_registers_change
 
         self._wake_listener: WakeListener | None = None
+        self._buttons = None  # buttons.ButtonListener, kept alive for its tap
         self._click_target: _ClickTarget | None = None
 
         # Per-utterance menu rows. Each in-flight utterance gets an
@@ -292,6 +294,60 @@ class LocalAIApp(rumps.App):
             ),
         )
         self._wake_listener.start()
+        # Event taps belong to a run loop; the main one is the app's.
+        AppHelper.callAfter(self._install_buttons)
+
+    def _install_buttons(self) -> None:
+        """Mouse buttons / F-keys that start a capture without the wake
+        word (buttons.py). A bad binding in config is logged and leaves
+        the buttons off — it must not take the wake word down with it."""
+        cfg = self.config.buttons
+        if not cfg.enabled:
+            return
+        from localai.buttons import (
+            ACTION_COMMAND,
+            ACTION_DICTATION,
+            ButtonListener,
+            ButtonMap,
+            parse_binding,
+        )
+        try:
+            button_map = ButtonMap({
+                ACTION_DICTATION: parse_binding(cfg.dictation),
+                ACTION_COMMAND: parse_binding(cfg.command),
+            })
+        except ValueError as e:
+            print(f"[buttons] disabled: {e}", file=sys.stderr, flush=True)
+            return
+        self._buttons = ButtonListener(
+            button_map, self._on_button, swallow=cfg.swallow
+        )
+        self._buttons.install()
+
+    def _on_button(self, action: str) -> None:
+        """Event-tap callback (main thread) — hand off, never block."""
+        if self._wake_listener is None:
+            return
+        match = None
+        if action == "dictation":
+            match = self.pipeline.skill_match(
+                self.config.buttons.dictation_skill,
+                paste=self.config.buttons.dictation_paste,
+            )
+            silence = self.config.buttons.dictation_silence_s
+            if match is not None and silence > 0:
+                match = dataclasses.replace(
+                    match,
+                    profile=dataclasses.replace(match.profile, silence_s=silence),
+                )
+            if match is None:
+                print(
+                    f"[buttons] skill {self.config.buttons.dictation_skill!r} "
+                    "not loaded — capturing as a plain command",
+                    file=sys.stderr, flush=True,
+                )
+        if not self._wake_listener.request_capture(match):
+            print("[buttons] ignored: listener paused", file=sys.stderr, flush=True)
 
     # ── state / UI ───────────────────────────────────────────────────────
 

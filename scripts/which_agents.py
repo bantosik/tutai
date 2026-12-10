@@ -37,6 +37,7 @@ OWNERS: dict[str, set[str]] = {
     # menu-bar only
     "app.py": {MENUBAR},
     "wake_listener.py": {MENUBAR},
+    "buttons.py": {MENUBAR},
     "pipeline.py": {MENUBAR},
     "cli_dispatch.py": {MENUBAR},
     "datalog.py": {MENUBAR},

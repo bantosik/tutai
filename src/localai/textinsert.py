@@ -41,6 +41,12 @@ def insert_text(text: str) -> None:
     proc.communicate(old_clipboard)
 
 
+def paste_clipboard() -> None:
+    """⌘V whatever is on the clipboard now, into the focused app."""
+    time.sleep(0.05)
+    _simulate_paste()
+
+
 def _simulate_paste() -> None:
     """Simulate Cmd+V keystroke using Quartz CGEvent."""
     # Key down

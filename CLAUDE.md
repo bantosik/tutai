@@ -213,6 +213,38 @@ order rather than completion order.
 fixture: concurrent in server mode, serialised in local mode. A
 regression to whole-command locking fails the first.
 
+## Push buttons — capture without the wake word
+
+[`buttons.py`](src/localai/buttons.py): a Quartz event tap in the menu
+app maps two mouse buttons (or F13–F20, for mouse software that can
+only send keys) onto `WakeListener.request_capture`:
+
+| Action | Default | What it starts |
+|---|---|---|
+| `dictation` | `key:f18` | a capture already marked as the `dictation` skill — its 180s/4s-silence profile from the first sample, no "dyktuj" needed; the transcript is pasted at the cursor and left on the clipboard (`dictation_paste: false` = clipboard only, like a spoken dictation) |
+| `command` | `key:f19` | an ordinary capture — prefix detection and the classifier decide, exactly as after the wake word |
+
+Pressing either while a capture runs **stops it** — the way to end a
+long dictation without waiting out the silence window. Configure under
+`buttons:` in `config.yaml` (`enabled`, `dictation`, `command`,
+`dictation_skill`, `dictation_paste`, `dictation_silence_s` — 0 keeps the skill's 4s; 2s was tried and cut off thinking pauses — `swallow`); a bad binding logs `[buttons] disabled:`
+and leaves the wake word alone.
+
+The request is consumed on the audio thread, like `cancel()`, so the
+state machine keeps a single owner. A preset match also skips prefix
+detection: the button already said what the capture is.
+
+F18/F19 are the defaults because no keyboard has them: Karabiner-Elements
+turns a shortcut or a mouse button into one
+([`clients/karabiner/`](clients/karabiner/README.md)), so the binding
+lives in one remapper rather than competing with it. `mouse:<n>` binds a
+button directly — 2 middle, 3 back, 4 forward — at the cost of
+swallowing that button everywhere.
+
+`swallow` needs Accessibility. Without it the tap falls back to
+listen-only (`[buttons] installed (listen-only)` in the log) and the
+side button is *also* Back/Forward in whatever app is under the cursor.
+
 ## Logs
 
 | File                              | What's there |

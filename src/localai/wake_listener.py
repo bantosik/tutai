@@ -251,6 +251,12 @@ class WakeListener:
         self._armed_started_at: float | None = None
         self._heard_voice = False
         self._cancel_armed = False
+        # A button press (buttons.py) asking to start or stop a capture
+        # without the wake word. Set from the event-tap thread, consumed
+        # by the audio callback — same single-owner rule as _cancel_armed.
+        # Holds a 1-tuple so "start with no preset match" (None inside)
+        # is distinguishable from "nothing requested" (None outside).
+        self._capture_request: tuple[TriggerMatch | None] | None = None
         # monotonic-time stamp; wake-word fires before this are dropped.
         self._wake_cooldown_until: float = 0.0
         # VAD diagnostics — reset on each enter_armed, reported on finalize.
@@ -315,6 +321,25 @@ class WakeListener:
                 # Defer the actual reset to the next audio callback so the
                 # state machine has a single owner.
                 self._cancel_armed = True
+
+    def request_capture(self, match: TriggerMatch | None = None) -> bool:
+        """Start a capture as if the wake word had fired — or, if one is
+        already in progress, finish it now. This is the push-button path:
+        a mouse button that means "dictate" passes the dictation skill's
+        match, so the long capture profile applies from the first sample
+        and nothing has to recognise a spoken trigger; a button that means
+        "command" passes None and lets prefix detection + classification
+        decide, exactly as after a wake word.
+
+        Second press while ARMED stops the capture early, which is what
+        a long dictation wants: stop when you are done, not after four
+        seconds of silence. Returns False when there is no open mic
+        (paused/stopped) so the caller can say so."""
+        with self._lock:
+            if self._state not in (S_LISTENING, S_ARMED):
+                return False
+            self._capture_request = (match,)
+            return True
 
     @property
     def state(self) -> str:
@@ -453,6 +478,9 @@ class WakeListener:
         if status:
             logger.debug("sd input status: %s", status)
         chunk = indata[:, 0].copy()
+        if self._capture_request is not None:
+            self._apply_capture_request(chunk)
+            return
         state = self._state
         if state == S_LISTENING:
             self._tick_listening(chunk)
@@ -483,7 +511,33 @@ class WakeListener:
         _log(f"wake fired score={score:.2f}")
         self._enter_armed(chunk, score)
 
-    def _enter_armed(self, leading_chunk: np.ndarray, wake_score: float = 0.0) -> None:
+    def _apply_capture_request(self, chunk: np.ndarray) -> None:
+        """Audio-thread half of request_capture()."""
+        with self._lock:
+            request, self._capture_request = self._capture_request, None
+            state = self._state
+        if request is None:
+            return
+        (match,) = request
+        if state == S_ARMED:
+            self._command_chunks.append(chunk)
+            _log("button: stop capture")
+            self._finalize_command(reason="button")
+        elif state == S_LISTENING:
+            name = (
+                match.payload.get("skill_name")
+                if match is not None and isinstance(match.payload, dict)
+                else None
+            )
+            _log(f"button: start capture preset={name}")
+            self._enter_armed(chunk, wake_score=0.0, preset=match)
+
+    def _enter_armed(
+        self,
+        leading_chunk: np.ndarray,
+        wake_score: float = 0.0,
+        preset: TriggerMatch | None = None,
+    ) -> None:
         with self._lock:
             # Allocate the utterance id used for joining all data-log events
             # (capture / stt / intent / dispatch) belonging to this command.
@@ -509,6 +563,13 @@ class WakeListener:
             self._current_profile = self._default_profile
             self._matched = None
             self._prefix_fired = False
+            if preset is not None:
+                # The button already said what this is: apply its profile
+                # now and skip prefix detection, which could only override
+                # a decision the user made explicitly.
+                self._current_profile = preset.profile
+                self._matched = preset
+                self._prefix_fired = True
             self._command_samples = len(leading_chunk)
             # Freeze clipboard/selection NOW — the factory only spawns a
             # daemon thread (never blocks this audio-callback path); the
