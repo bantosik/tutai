@@ -16,6 +16,12 @@ dependencies = [
     "sounddevice>=0.4.6",
     "numpy>=1.24.0",
     "onnxruntime>=1.16.0",
+    # open_app's embedding head (app_select.py): bge-m3's tokenizer and the
+    # logistic regression over its embeddings. Both already arrived
+    # transitively (faster-whisper, openwakeword); declared because this
+    # code imports them directly.
+    "tokenizers>=0.15",
+    "scikit-learn>=1.3",
     "pyobjc-framework-Quartz>=10.0",
     "pyobjc-framework-ApplicationServices>=10.0",
     "pyobjc-framework-Vision>=10.0",

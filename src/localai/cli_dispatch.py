@@ -22,8 +22,11 @@ import json
 import logging
 import subprocess
 import sys
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from localai import client
+from localai.app_select import installed_apps, select_app_llm
+from localai.client import get_server_url
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -338,99 +341,15 @@ def handle_email(params: dict[str, Any]) -> str:
 
 # ─── App launching ────────────────────────────────────────────────────────
 # The spoken app name (any language, possibly a Whisper mishearing) is
-# resolved against the list of actually-installed apps by the small LLM
-# (`llm_intent_fast_model`, same gemma the server uses for /intent_fast)
-# with an oMLX `choice` structured-output constraint — the model can only
-# answer with an installed app's name, or NONE. This replaces the old
-# hardcoded alias tables (spoken name → bundle id / canonical name), which
-# covered a fixed set of apps and broke for anything unlisted.
+# resolved against the list of actually-installed apps — never against a
+# hardcoded alias table, which covered a fixed set of apps and broke for
+# anything unlisted. With a server, by its hybrid selector (an embedding head
+# answering confident cases in ~25ms, gemma `choice` the rest); without one,
+# or when it is unreachable, by gemma alone. See app_select.py.
 #
 # Launching by full bundle path (`open /System/Applications/Notes.app`)
 # works for built-in apps in every locale, so the bundle-id table the old
 # approach needed is obsolete too.
-
-_APP_DIRS = (
-    "/Applications",
-    "/Applications/Utilities",
-    "/System/Applications",
-    "/System/Applications/Utilities",
-    "~/Applications",
-)
-
-
-def _installed_apps() -> dict[str, str]:
-    """Map app name (bundle basename, no .app) → full bundle path for every
-    installed app. Sorted by name so the LLM prompt is byte-identical across
-    calls, letting the inference server reuse its prefix KV cache. On name
-    collisions the earlier _APP_DIRS entry wins (/Applications preferred)."""
-    apps: dict[str, str] = {}
-    for d in _APP_DIRS:
-        root = Path(d).expanduser()
-        try:
-            entries = list(root.iterdir())
-        except OSError:
-            continue
-        for p in entries:
-            if p.suffix == ".app" and not p.name.startswith("."):
-                apps.setdefault(p.stem, str(p))
-    return dict(sorted(apps.items()))
-
-
-_APP_SELECT_SYSTEM_TEMPLATE = """\
-You match a spoken request to launch an application against the list of \
-applications actually installed on this Mac. The user may speak Polish, \
-English, or Spanish; the spoken name may be a translation of the real app \
-name or a speech-to-text mishearing of it (e.g. "dyktofon" → VoiceMemos, \
-"przeglądarka" → Safari, "kalkulator" → Calculator, "ustawienia" → System \
-Settings).
-
-Reply with EXACTLY one name from the list, or NONE if no installed \
-application plausibly matches. When several names differ only by a suffix \
-(e.g. "Google Chrome" and "Google Chrome 2"), prefer the plain name \
-without the suffix.
-
-Installed applications:
-{app_list}"""
-
-
-def _select_app_llm(spoken: str, app_names: list[str]) -> str | None:
-    """Ask the small LLM which installed app the user meant. The `choice`
-    constraint guarantees the reply is one of the installed names or NONE.
-    Returns None when no fast model is configured or the model says NONE;
-    raises on transport/HTTP errors (caller degrades to `open -a`)."""
-    import httpx
-
-    from localai.config import load_config
-    from localai.llm_remote import resolve_llm_backend, strip_chat_end_tokens
-    from localai.timing import measure
-
-    models_config = load_config().models
-    model = models_config.llm_intent_fast_model.strip()
-    if not model:
-        return None
-    ep = resolve_llm_backend(models_config)
-    headers = {"Content-Type": "application/json"}
-    if ep.api_key:
-        headers["Authorization"] = f"Bearer {ep.api_key}"
-    app_list = "\n".join(f"- {name}" for name in app_names)
-    body = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": _APP_SELECT_SYSTEM_TEMPLATE.format(app_list=app_list)},
-            {"role": "user", "content": spoken},
-        ],
-        "max_tokens": 32,
-        "temperature": 0.0,
-        "structured_outputs": {"choice": [*app_names, "NONE"]},
-    }
-    with measure("open_app.select", model=model, candidates=len(app_names)) as m:
-        r = httpx.post(ep.chat_url, json=body, headers=headers, timeout=15.0)
-        r.raise_for_status()
-        choice = strip_chat_end_tokens(r.json()["choices"][0]["message"]["content"])
-        m["choice"] = choice
-    _dispatch_logger.info("open_app LLM select: spoken=%r → %r", spoken, choice)
-    return choice if choice in app_names else None
-
 
 def _find_app_via_spotlight(query: str) -> str | None:
     """Use mdfind (Spotlight) to locate an .app whose display name matches."""
@@ -455,47 +374,81 @@ def _find_app_via_spotlight(query: str) -> str | None:
     return candidates[0]
 
 
+def _select_app(spoken: str, apps: dict[str, str]) -> tuple[str | None, str]:
+    """Which installed app the user meant, plus how that was decided (for
+    the result line, which is what events.jsonl keeps). Returns None for an
+    explicit NONE; raises when no selector could be asked at all, which the
+    caller must not read as NONE."""
+    url = get_server_url()
+    if url:
+        try:
+            r = client.apps_select(url, spoken)
+        except Exception as exc:
+            _dispatch_logger.warning("server app select failed, using gemma locally: %s", exc)
+        else:
+            if r.get("via") == "error":
+                raise RuntimeError(r.get("error") or "app select failed")
+            p = r.get("p")
+            how = f"{r.get('via')} p={p:.2f}" if r.get("via") == "embed" and p is not None else str(r.get("via"))
+            _dispatch_logger.info("open_app select: spoken=%r → %r (%s)", spoken, r.get("app"), how)
+            chosen = r.get("app")
+            return (chosen if chosen in apps else None), how
+    chosen = select_app_llm(spoken, list(apps))
+    _dispatch_logger.info("open_app LLM select: spoken=%r → %r", spoken, chosen)
+    return chosen, "llm"
+
+
 def handle_open_app(params: dict[str, Any]) -> str:
     app = _str_param(params, "app_name", "").strip()
     if not app:
         raise RuntimeError("open_app needs app_name")
 
     key = app.lower()
-    apps = _installed_apps()
+    apps = installed_apps()
 
     # 1. Exact (case-insensitive) match against installed apps — the user
-    # said the app's real name, no LLM round-trip needed.
+    # said the app's real name, no selector needed.
     chosen = next((name for name in apps if name.lower() == key), None)
 
-    # 2. Small-LLM selection over the installed list: translations, Polish
+    # 2. Selection over the installed list: translations, Polish
     # inflections, and Whisper mishearings all resolve against what is
-    # actually installed instead of a hardcoded alias table.
+    # actually installed.
+    how = ""
+    said_none = False
     if chosen is None and apps:
         try:
-            chosen = _select_app_llm(app, list(apps))
+            chosen, how = _select_app(app, apps)
+            said_none = chosen is None
         except Exception as exc:
-            _dispatch_logger.warning("open_app LLM select failed: %s", exc)
+            _dispatch_logger.warning("open_app select failed: %s", exc)
 
     if chosen is not None:
         rc = subprocess.run(["open", apps[chosen]], capture_output=True).returncode
         if rc == 0:
             if chosen.lower() == key:
                 return f"Opened {chosen}"
-            return f"Opened {chosen} (match for '{app}')"
+            return f"Opened {chosen} (match for '{app}', {how})"
 
-    # 3. LLM unavailable or said NONE — try the spoken name directly
-    # (works when LaunchServices knows the app under that name).
+    # 3. No selector answered, or one said NONE — try the spoken name
+    # directly. LaunchServices matches the name exactly (localized names
+    # included), so this cannot open something merely similar.
     rc = subprocess.run(["open", "-a", app], capture_output=True).returncode
     if rc == 0:
         return f"Opened {app}"
 
-    # 4. Spotlight fallback — catches apps installed outside _APP_DIRS.
-    found = _find_app_via_spotlight(app)
-    if found:
-        rc = subprocess.run(["open", found], capture_output=True).returncode
-        if rc == 0:
-            return f"Opened {found} (Spotlight match for '{app}')"
+    # 4. Spotlight — catches apps installed outside APP_DIRS, but matches
+    # `*name*`, so it only runs when no selector could be asked. After an
+    # explicit NONE it used to overrule the selector with something merely
+    # similar: "klon" opened iPhone Mirroring, "Cloud" opened iCloud.app.
+    if not said_none:
+        found = _find_app_via_spotlight(app)
+        if found:
+            rc = subprocess.run(["open", found], capture_output=True).returncode
+            if rc == 0:
+                return f"Opened {found} (Spotlight match for '{app}')"
 
+    if said_none:
+        raise RuntimeError(f"Could not open app: {app} (no installed app matches, {how})")
     raise RuntimeError(f"Could not open app: {app}")
 
 

@@ -162,11 +162,43 @@ Every other skill is short-form and runs through the post-STT classifier
 Single regex matches `(otwórz|uruchom|włącz|otwiera|open|launch|start|run) <name>`.
 Returns legacy intent dict, dispatched by `HANDLERS["open_app"]`. The handler
 resolves the spoken name against the installed-app list (`/Applications`,
-`/System/Applications`, …): exact name match first (no LLM), else gemma
-(`llm_intent_fast_model`) picks from the list via an oMLX `choice` constraint
-(~0.6s warm) — handles Polish names, inflections, and Whisper mishearings
-("dyktofon" → VoiceMemos) without hardcoded alias tables. `open -a` +
-Spotlight remain as fallbacks when the LLM is unreachable.
+`/System/Applications`, …), cheapest first:
+
+1. **Exact name match** — no model at all.
+2. **Server `/apps/select`** ([`app_select.py`](../src/localai/app_select.py)),
+   a hybrid:
+   - a **bge-m3 embedding head** — logistic regression over
+     [`app_examples.yaml`](../src/localai/app_examples.yaml) plus every
+     installed app's own name, with an explicit NONE class — answers when its
+     probability is ≥ `app_select_threshold` (0.3). ~25ms.
+   - otherwise **gemma** (`llm_intent_fast_model`) picks from the list via an
+     oMLX `choice` constraint. ~800ms.
+
+   Unreachable server → gemma from the menu bar directly.
+3. `open -a <spoken>` — LaunchServices' exact (and localized) name.
+4. Spotlight `*name*` — **only when no selector could be asked.** After an
+   explicit NONE it used to overrule the selector with something merely
+   similar ("klon" → iPhone Mirroring).
+
+Measured on 77 cases (every app name `events.jsonl` had logged, plus
+held-out phrasings and non-apps):
+
+| | right | wrong app opened | gemma calls |
+|---|---|---|---|
+| gemma alone | 63 | 5 | 77 |
+| hybrid | 72 | 0 | 20 |
+
+Thresholding raw cosine similarity instead does not work: every short phrase
+is ~0.6 similar to *some* app, and 12 of 15 non-apps opened one. The trained
+NONE class is what lets "Otwórz drzwi" stop at the head. The result line in
+`events.jsonl` records which selector decided (`match for 'klody', embed
+p=0.88`), which is the data to recalibrate the threshold on.
+
+Adding a spoken form is a line in `app_examples.yaml` (or the per-machine
+`~/.config/localai/app_examples.yaml`); both are re-read per request and the
+head refits on change — no restart. The encoder is 2.3GB resident in the
+server and warms in the background at startup; `app_select_embedder: ""`
+turns the head off.
 
 #### Layer 2: gemma `/skills/classify` — [`server.py`](../src/localai/server.py)
 

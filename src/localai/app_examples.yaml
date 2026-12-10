@@ -1,0 +1,64 @@
+# Spoken forms of installed apps, for the embedding head in app_select.py.
+#
+# Every installed app is already an example of itself (its bundle name), so
+# this file only needs what a bundle name cannot say: Polish names and their
+# inflections ("kalkulatora"), Spanish and English equivalents, and the ways
+# Whisper mishears a name ("klod" for Claude). A handful per app is enough;
+# what matters is that the forms differ from each other.
+#
+# An entry for an app that is not installed is ignored, so this file can be
+# generous. `none` lists things that are not apps — "Otwórz drzwi" — and
+# trains an explicit NONE class; without it the nearest app always wins,
+# because every short phrase is ~0.6 cosine-similar to something.
+#
+# Extend it per machine in ~/.config/localai/app_examples.yaml (same shape;
+# lists are appended). Both files are re-read on every request, so an edit
+# takes effect without a restart.
+
+apps:
+  Calculator: [kalkulator, kalkulatora, liczydło, calculadora, calc, kalkulatorek]
+  Notes: [notatki, notatek, aplikację notatki, notas, notes app, moje notatki]
+  Reminders: [przypomnienia, przypomnień, recordatorios, lista przypomnień, reminders app]
+  Passwords: [hasła, haseł, menedżer haseł, contraseñas, password manager]
+  Shortcuts: [skróty, skrótów, atajos, shortcuts app, skróty siri]
+  VoiceMemos: [dyktafon, dyktafonu, notatki głosowe, notas de voz, voice memos, nagrywanie głosu]
+  Brave Browser: [brave, brejw, przeglądarkę brave, navegador brave, brave browser]
+  Safari: [safari, safarii, przeglądarkę, przeglądarka, navegador, web browser]
+  Google Chrome: [chrome, chroma, google chrome, przeglądarkę google, krom]
+  # Real mishearings from events.jsonl: CLOD, Klaudy, Cloda, "klody".
+  Claude: [claude, klod, klaud, klołd, cloud ai, asystenta claude, claude app, cloda, klody]
+  ChatGPT: [chat gpt, czat gpt, czata, gpt, chatgpt app]
+  WhatsApp: [whatsapp, łocap, łotsap, watsap, wasap, whatsappa]
+  Messenger: [messenger, mesendżer, messengera, facebook messenger]
+  Signal: [signal, signala, sygnał, signal messenger]
+  Messages: [wiadomości, imessage, mensajes, sms, esemesy]
+  Mail: [poczta, pocztę, maila, correo, email, skrzynkę]
+  Calendar: [kalendarz, kalendarza, calendario, terminarz]
+  Maps: [mapy, map, mapas, nawigację, apple maps]
+  Music: [muzyka, muzykę, música, apple music, odtwarzacz muzyki]
+  Photos: [zdjęcia, zdjęć, fotos, galerię, photo library]
+  System Settings: [ustawienia, ustawień, ustawienia systemowe, ajustes, preferencje systemowe]
+  Terminal: [terminal, terminala, konsolę, wiersz poleceń, terminal app]
+  iTerm: [iterm, aj term, iterma, iterm2]
+  Ghostty: [ghostty, gosti, ghosty, gostty]
+  Obsidian: [obsidian, obsydian, obsidiana, vault notatek]
+  Anki: [anki, anki fiszki, fiszki, tarjetas anki]
+  Weather: [pogoda, pogodę, el tiempo, weather app, prognoza]
+  Clock: [zegar, zegarek, reloj, budzik]
+  Activity Monitor: [monitor aktywności, menedżer zadań, task manager, monitor de actividad]
+  App Store: [app store, sklep z aplikacjami, apstor, tienda de aplicaciones]
+  Preview: [podgląd, podglądu, vista previa, pdf viewer]
+  TextEdit: [edytor tekstu, textedit, edytor, editor de texto]
+  Discord: [discord, diskord, discorda]
+  zoom.us: [zoom, zooma, zum]
+  VLC: [vlc, wu el ce, odtwarzacz wideo, reproductor vlc]
+  PyCharm: [pycharm, pajczarm, pajcharm]
+  Docker: [docker, dokera, dokker]
+  FaceTime: [facetime, fejstajm, rozmowę wideo]
+  Contacts: [kontakty, kontaktów, contactos, książkę adresową]
+  Books: [książki, książek, libros, czytnik]
+  Podcasts: [podcasty, podcastów, podcasts app]
+  Screenshot: [zrzut ekranu, screenshot, captura de pantalla]
+  Stickies: [karteczki, żółte karteczki, notas adhesivas]
+
+none: [okno, drzwi do garażu, światło, lodówkę, ten dokument, puerta, the window, garaż, plik z pulpitu, nową kartę, szafę]

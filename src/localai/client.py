@@ -113,6 +113,17 @@ def intent_fast(url: str, text: str) -> dict[str, Any]:
         return r.json()
 
 
+def apps_select(url: str, spoken: str) -> dict[str, Any]:
+    """Resolve a spoken app name via the server's hybrid selector
+    (embedding head, gemma fallback). Short timeout: the server holds the
+    model warm, and a stalled call should degrade to the local path rather
+    than leave someone waiting for an app to open."""
+    with httpx.Client(base_url=url, timeout=20.0) as c:
+        r = c.post("/apps/select", json={"spoken": spoken})
+        r.raise_for_status()
+        return r.json()
+
+
 def status(url: str) -> dict[str, Any]:
     """System status snapshot (see localai.status.snapshot). Used by the
     menu bar to badge the Inbox row and report pipeline trouble."""

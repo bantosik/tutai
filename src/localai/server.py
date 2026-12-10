@@ -10,6 +10,7 @@ Endpoints:
     POST /ocr                 — multipart {image: file}, optional {languages: csv}
     POST /llm                 — JSON {prompt, system?, max_tokens?, temperature?}
     POST /intent              — JSON {text}
+    POST /apps/select         — JSON {spoken}, spoken app name → installed app
     POST /tts                 — JSON {text}, returns audio/wav
 
 Run with:  uvicorn localai.server:app --host 127.0.0.1 --port 8765
@@ -38,6 +39,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from localai.app_select import AppSelector, installed_apps, onnx_encoder, resolve_embedder
 from localai.cli_intent import INTENT_SYSTEM_PROMPT
 from localai.config import AppConfig, load_config
 from localai.datalog import DataLogger
@@ -136,6 +138,12 @@ class _Models:
         # /registers/press). In-memory and ephemeral, like %last.
         from localai.composer import Composer
         self.composer = Composer()
+        # open_app's hybrid selector (app_select.py). The encoder is 2.3GB
+        # and loads in ~2.6s, so it is built once, lazily, and warmed in the
+        # background at startup; until then — or for good, when the model
+        # is absent — selection is gemma alone.
+        self._app_selector: AppSelector | None = None
+        self._app_selector_lock = threading.Lock()
 
     def _stt_lock_for(self, key: tuple[str, str]) -> threading.Lock:
         with self._stt_dict_lock:
@@ -193,11 +201,30 @@ class _Models:
                     logger.info("Piper loaded.")
         return self._tts
 
+    @property
+    def app_selector(self) -> AppSelector:
+        if self._app_selector is None:
+            with self._app_selector_lock:
+                if self._app_selector is None:
+                    spec = self.config.models.app_select_embedder
+                    model_dir = resolve_embedder(spec)
+                    encode = None
+                    if model_dir is None:
+                        logger.info("app_select: no embedder (%r); gemma alone", spec)
+                    else:
+                        with measure("app_select.load", model=str(model_dir)):
+                            encode = onnx_encoder(model_dir)
+                    self._app_selector = AppSelector(
+                        encode, threshold=self.config.models.app_select_threshold
+                    )
+        return self._app_selector
+
     def status(self) -> dict[str, Any]:
         return {
             "whisper": [{"backend": k[0], "model": k[1]} for k in self._stt_variants],
             "llm": self._llm is not None,
             "tts": self._tts is not None,
+            "app_selector": self._app_selector is not None,
         }
 
 
@@ -232,6 +259,20 @@ async def lifespan(app: FastAPI):
     # Submit on the same executor inference uses — keeps MLX's per-thread
     # GPU stream consistent between load and later transcribe calls.
     _inference_executor.submit(_eager_stt)
+
+    models = _models
+
+    def _eager_app_selector() -> None:
+        try:
+            with measure("app_select.warm"):
+                models.app_selector.warm(list(installed_apps()))
+        except Exception:
+            logger.exception("Warming the app selector failed; will retry on first request")
+
+    # Its own thread, not the inference executor: onnxruntime has no
+    # per-thread stream to keep consistent, and parking a 3s load in the
+    # single inference slot would delay the first transcription behind it.
+    threading.Thread(target=_eager_app_selector, name="app-select-warm", daemon=True).start()
 
     yield
     logger.info("Shutting down.")
@@ -1163,6 +1204,39 @@ async def skills_classify(req: SkillClassifyRequest) -> dict[str, Any]:
 
     _emit(f"[skills.classify] in={req.text!r} → {label}")
     return {"name": label}
+
+
+class AppSelectRequest(BaseModel):
+    spoken: str
+
+
+@app.post("/apps/select")
+async def apps_select(req: AppSelectRequest) -> dict[str, Any]:
+    """Resolve a spoken app name to an installed app: the embedding head
+    when it is confident, gemma `choice` otherwise (see app_select.py).
+
+    `app` null with `via` "embed"/"llm" is an explicit NONE — no installed
+    app matches. `via` "error" means gemma could not be asked, which the
+    caller must not read as NONE. `p` and `guess` are the head's view even
+    when it deferred, so a log line shows how close it came."""
+    m = _models_or_500()
+    apps = installed_apps()
+    # A worker thread, not the inference executor: neither selector touches
+    # MLX, and gemma's ~800ms round trip must not queue transcriptions.
+    with measure("apps.select") as mt:
+        sel = await asyncio.to_thread(m.app_selector.select, req.spoken, list(apps))
+        mt["via"] = sel.via
+        mt["app"] = sel.app
+    p = "-" if sel.p is None else f"{sel.p:.2f}"
+    _emit(f"[apps.select] in={req.spoken!r} → {sel.app!r} via={sel.via} head={sel.guess!r}@{p}")
+    return {
+        "app": sel.app,
+        "path": apps.get(sel.app) if sel.app else None,
+        "via": sel.via,
+        "p": sel.p,
+        "guess": sel.guess,
+        "error": sel.error,
+    }
 
 
 @app.get("/skills")

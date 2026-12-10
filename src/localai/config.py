@@ -38,6 +38,12 @@ class ModelConfig:
     # URL/API key as `llm_remote_model`. Empty = no fast path; everything
     # routes through the slower 32B /intent.
     llm_intent_fast_model: str = ""
+    # open_app's embedding head (see app_select.py): a directory with
+    # onnx/model.onnx, or a Hugging Face repo id found in the HF cache.
+    # Absent or "" = gemma alone. The threshold is the head's probability
+    # below which a spoken name goes to gemma instead.
+    app_select_embedder: str = "BAAI/bge-m3"
+    app_select_threshold: float = 0.3
     # Anthropic Messages API — opt-in cloud backend for skills marked
     # `backend: haiku` in their frontmatter. Key resolution:
     # LOCALAI_ANTHROPIC_KEY env > ANTHROPIC_API_KEY env > this field.
