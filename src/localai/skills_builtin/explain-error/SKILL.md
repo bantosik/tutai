@@ -16,10 +16,11 @@ metadata:
     dispatch:
       kind: llm
       inputs: [clipboard]
-      output: notification
+      output: clipboard+notification
     permissions:
       - llm.complete
       - clipboard.read
+      - clipboard.write
       - notify
 ---
 Diagnozujesz błąd / stack trace / log linijki ze schowka.

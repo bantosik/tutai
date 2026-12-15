@@ -252,7 +252,11 @@ only send keys) onto `WakeListener.request_capture`:
 | `command` | `key:f19` | an ordinary capture — prefix detection and the classifier decide, exactly as after the wake word |
 
 Pressing either while a capture runs **stops it** — the way to end a
-long dictation without waiting out the silence window. Configure under
+long dictation without waiting out the silence window. **Holding** one is
+push-to-talk: while it is down a pause does not end the capture, and
+letting go does. Under `buttons.HOLD_S` (0.6s) it was a tap. The release
+goes through `finish_capture`, which never *starts* a capture, so a
+release after the capture already ended cannot open a new one. Configure under
 `buttons:` in `config.yaml` (`enabled`, `dictation`, `command`,
 `dictation_skill`, `dictation_paste`, `dictation_silence_s` — 0 keeps the skill's 4s; 2s was tried and cut off thinking pauses — `swallow`); a bad binding logs `[buttons] disabled:`
 and leaves the wake word alone.

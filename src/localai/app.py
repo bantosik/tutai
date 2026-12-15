@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 
 import numpy as np
@@ -150,6 +151,7 @@ class LocalAIApp(rumps.App):
         self.pipeline.registers.on_change = self._on_registers_change
 
         self._wake_listener: WakeListener | None = None
+        self._button_down_at = 0.0
         self._buttons = None  # buttons.ButtonListener, kept alive for its tap
         self._click_target: _ClickTarget | None = None
 
@@ -320,7 +322,8 @@ class LocalAIApp(rumps.App):
             print(f"[buttons] disabled: {e}", file=sys.stderr, flush=True)
             return
         self._buttons = ButtonListener(
-            button_map, self._on_button, swallow=cfg.swallow
+            button_map, self._on_button, swallow=cfg.swallow,
+            on_release=self._on_button_release,
         )
         self._buttons.install()
 
@@ -328,6 +331,8 @@ class LocalAIApp(rumps.App):
         """Event-tap callback (main thread) — hand off, never block."""
         if self._wake_listener is None:
             return
+        self._button_down_at = time.monotonic()
+        self._wake_listener.set_button_held(True)
         match = None
         if action == "dictation":
             match = self.pipeline.skill_match(
@@ -348,6 +353,17 @@ class LocalAIApp(rumps.App):
                 )
         if not self._wake_listener.request_capture(match):
             print("[buttons] ignored: listener paused", file=sys.stderr, flush=True)
+
+    def _on_button_release(self) -> None:
+        """Push-to-talk: letting go of a held button ends its capture. After
+        a tap (under HOLD_S) the capture keeps running, and silence or a
+        second press ends it."""
+        from localai.buttons import HOLD_S
+        if self._wake_listener is None:
+            return
+        self._wake_listener.set_button_held(False)
+        if time.monotonic() - self._button_down_at >= HOLD_S:
+            self._wake_listener.finish_capture()
 
     # ── state / UI ───────────────────────────────────────────────────────
 

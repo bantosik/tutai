@@ -117,6 +117,49 @@ def test_second_press_stops_and_dispatches_preset(listener) -> None:
     assert len(audio) == 3 * wake_listener.OWW_FRAME
 
 
+def _tick(listener, n: int = 1) -> None:
+    for _ in range(n):
+        listener._audio_callback(_chunk(), wake_listener.OWW_FRAME, None, None)
+
+
+def test_released_only_for_bound_up_events() -> None:
+    assert _MAP.released(buttons._KEY_UP, 79) is True
+    assert _MAP.released(buttons._OTHER_MOUSE_UP, 4) is True
+    assert _MAP.released(buttons._KEY_DOWN, 79) is False
+    assert _MAP.released(buttons._KEY_UP, 80) is False
+
+
+def test_silence_does_not_finalize_while_held(listener) -> None:
+    """Push-to-talk: a thinking pause must not cut the capture."""
+    profile = CaptureProfile(silence_s=0.0, max_s=180.0)
+    listener.request_capture(TriggerMatch(profile=profile, payload={}))
+    listener.set_button_held(True)
+    _tick(listener)
+    listener._heard_voice = True
+    _tick(listener, 5)
+    assert listener.state == S_ARMED
+    listener.set_button_held(False)
+    _tick(listener, 2)  # first starts the silence clock, second trips it
+    assert listener.state == S_LISTENING
+
+
+def test_release_finishes_capture(listener) -> None:
+    listener.request_capture(_DICTATION)
+    _tick(listener, 2)
+    listener.finish_capture()
+    _tick(listener)
+    assert listener.state == S_LISTENING
+    assert listener.done.wait(2.0)
+    assert listener.dispatched[0][1] is _DICTATION
+
+
+def test_release_never_starts_a_capture(listener) -> None:
+    listener.finish_capture()
+    _tick(listener)
+    assert listener.state == S_LISTENING
+    assert listener.dispatched == []
+
+
 def test_paused_listener_refuses(listener) -> None:
     listener._state = S_PAUSED
     assert listener.request_capture(None) is False

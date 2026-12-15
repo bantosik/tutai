@@ -8,7 +8,10 @@ Two actions, both handed to `WakeListener.request_capture`:
 - **command** — starts an ordinary capture; prefix detection and the
   classifier decide what it is, exactly as after the wake word.
 
-Pressing either while a capture runs stops it.
+Pressing either while a capture runs stops it. Holding one is push-to-talk:
+silence does not end the capture while the button is down, and letting go
+does. A release sooner than `HOLD_S` after the press is a tap, and leaves
+the capture running.
 
 The listener is a Quartz event tap on the main run loop. It is active
 (can swallow the click) when the process holds the Accessibility grant,
@@ -32,6 +35,10 @@ logger = logging.getLogger(__name__)
 
 ACTION_DICTATION = "dictation"
 ACTION_COMMAND = "command"
+
+# A press held at least this long is push-to-talk rather than a tap. Long
+# enough that a lazy click on a mouse button still counts as a tap.
+HOLD_S = 0.6
 
 # macOS virtual key codes. Only F13–F20: keys no keyboard layout types
 # with, which is what mouse vendor software can safely be told to send.
@@ -122,6 +129,14 @@ class ButtonMap:
         pressed = event_type in (_OTHER_MOUSE_DOWN, _KEY_DOWN) and not autorepeat
         return (action if pressed else None), True
 
+    def released(self, event_type: int, code: int) -> bool:
+        """Whether this event is a bound button coming back up."""
+        if event_type == _OTHER_MOUSE_UP:
+            return Binding("mouse", code) in self._by_binding
+        if event_type == _KEY_UP:
+            return Binding("key", code) in self._by_binding
+        return False
+
 
 def _log(msg: str) -> None:
     print(f"[buttons] {msg}", file=sys.stderr, flush=True)
@@ -135,10 +150,12 @@ class ButtonListener:
         button_map: ButtonMap,
         on_action: Callable[[str], None],
         swallow: bool = True,
+        on_release: Callable[[], None] | None = None,
     ) -> None:
         self._map = button_map
         self._on_action = on_action
         self._swallow = swallow
+        self._on_release = on_release
         # Kept on self: the tap and its run-loop source die with their
         # last Python reference, and the callback with them.
         self._tap = None
@@ -216,6 +233,8 @@ class ButtonListener:
             action, bound = self._map.classify(event_type, int(code), repeat)
             if action is not None:
                 self._on_action(action)
+            elif self._on_release is not None and self._map.released(event_type, int(code)):
+                self._on_release()
         except Exception:
             logger.exception("button callback failed")
             return event

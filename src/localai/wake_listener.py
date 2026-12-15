@@ -257,6 +257,10 @@ class WakeListener:
         # Holds a 1-tuple so "start with no preset match" (None inside)
         # is distinguishable from "nothing requested" (None outside).
         self._capture_request: tuple[TriggerMatch | None] | None = None
+        # Push-to-talk: while the button is down, silence does not finalize.
+        # Letting go sets _finish_request, consumed like _capture_request.
+        self._button_held = False
+        self._finish_request = False
         # monotonic-time stamp; wake-word fires before this are dropped.
         self._wake_cooldown_until: float = 0.0
         # VAD diagnostics — reset on each enter_armed, reported on finalize.
@@ -340,6 +344,19 @@ class WakeListener:
                 return False
             self._capture_request = (match,)
             return True
+
+    def set_button_held(self, held: bool) -> None:
+        """While held, a pause in speech does not end the capture."""
+        self._button_held = held
+
+    def finish_capture(self) -> None:
+        """Finish the capture in progress, if any. Unlike a second
+        `request_capture`, this never starts one: a capture that already
+        ended on its own (max length) must not turn the release of the
+        button into a fresh recording of nobody."""
+        with self._lock:
+            if self._state == S_ARMED or self._capture_request is not None:
+                self._finish_request = True
 
     @property
     def state(self) -> str:
@@ -481,6 +498,13 @@ class WakeListener:
         if self._capture_request is not None:
             self._apply_capture_request(chunk)
             return
+        if self._finish_request:
+            self._finish_request = False
+            if self._state == S_ARMED:
+                self._command_chunks.append(chunk)
+                _log("button: released, stop capture")
+                self._finalize_command(reason="button")
+                return
         state = self._state
         if state == S_LISTENING:
             self._tick_listening(chunk)
@@ -679,6 +703,8 @@ class WakeListener:
         voiced = prob >= _COMMAND_VAD_THRESHOLD or rms >= _COMMAND_RMS_FLOOR
         if voiced:
             self._heard_voice = True
+            self._silence_started_at = None
+        elif self._button_held:
             self._silence_started_at = None
         elif self._heard_voice:
             if self._silence_started_at is None:
