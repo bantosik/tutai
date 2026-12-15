@@ -56,8 +56,10 @@ omlx start
 git clone <this repo> ~/projects/localai && cd ~/projects/localai
 make install
 
-# 3. Config — the shipped example is the small profile. Read it once; at
-#    least pick a TTS voice and add your vaults/outboxes.
+# 3. Config. The example uses the `small` profile (see Memory profiles
+#    below if your Mac has 36 GB or more). Skim it once: pick a TTS voice,
+#    and optionally add vaults (notes folders LocalAI may write into) and
+#    outboxes (folders it drops finished files into).
 mkdir -p ~/.config/localai
 cp config.example.yaml ~/.config/localai/config.yaml
 
@@ -79,66 +81,83 @@ To run it permanently as LaunchAgents (menu bar + server), follow
 
 ## Memory profiles
 
-`profile:` at the top of `~/.config/localai/config.yaml` picks the model set
-and what the server loads at startup. A profile only fills in defaults:
-anything set explicitly in the file still wins, so you can start from a
-profile and override one model.
+LocalAI keeps several models in memory at once: a speech-to-text model
+(Whisper), one or two language models served by oMLX, and optionally a
+model that matches spoken app names. How many of them fit depends on your
+Mac's RAM, so the config has a single line that picks a set sized for it:
 
-| | `small` (default in `config.example.yaml`) | `large` (the big machine) |
+```yaml
+profile: small    # or: large
+```
+
+**Which one do I need?** Check your RAM under Apple menu → About This Mac
+(or run `sysctl -n hw.memsize`, which prints bytes).
+
+- **16–32 GB → `small`.** This is what `config.example.yaml` ships with, so
+  if you followed the quick start you already have it.
+- **36 GB or more → `large`,** if you want the bigger language model's
+  better answers. You also need to download it (below).
+
+`make doctor` tells you if your profile wants more RAM than the Mac has.
+
+| | `small` | `large` |
 |---|---|---|
 | RAM it is sized for | 16 GB | 36 GB or more |
-| Full LLM route (`llm_remote_model`) | `gemma-4-e4b-it-4bit` | `Qwen2.5-32B-Instruct-4bit` (~18 GB) |
-| Fast route (`llm_intent_fast_model`) | same gemma, so oMLX holds **one** model (~4 GB) | `gemma-4-e4b-it-4bit` (~4 GB) |
-| open_app embedding head (bge-m3, 2.3 GB) | off — gemma picks the app alone | on, warmed at server start |
-| Whisper | `whisper-large-v3-turbo` (mlx, ~1.6 GB) | same |
-| `server.preload` | `[whisper]` | `[whisper, app_selector]` |
-| Roughly resident | ~7 GB | ~27 GB |
+| Main language model, used for voice commands, workflows and skills without their own model | Gemma 4B (`gemma-4-e4b-it-4bit`, ~4 GB) | Qwen 2.5 32B (`Qwen2.5-32B-Instruct-4bit`, ~18 GB) |
+| Fast language model, used for quick classification and short rewrites | the same Gemma, so only one model is loaded | Gemma 4B (~4 GB) |
+| "Open app" matcher (bge-m3, 2.3 GB): picks the right app from a spoken name | off — the language model picks the app | on |
+| Speech-to-text | Whisper large-v3-turbo (~1.6 GB) | same |
+| Loaded when the server starts (the rest loads on first use) | Whisper | Whisper and the app matcher |
+| Memory in use, roughly | ~7 GB | ~27 GB |
 
-What stays the same on both: the inbox and outbox, workflows, the PDF
-(do-druku) path, and every skill. Skills marked `backend: haiku` (ask,
-key-points, reply, …) run in the cloud and cost no local memory either way;
-`backend: gemma` skills (translate, rephrase, summarize-clipboard) use the
-same small model on both. Skills and workflows with no `backend:` (such as
-clean-message, which stays local on purpose) use `llm_remote_model`: the 32B
-on `large`, gemma on `small`. That, the full `/intent` route, and the
-embedding head's precision on spoken app names are what the small profile
-trades for memory.
+**What you give up on `small`.** Everything works on both profiles. Skills
+that use the cloud (`backend: haiku` in their SKILL.md, e.g. ask, key-points,
+reply) and skills already written for the small model (`backend: gemma`,
+e.g. translate, rephrase) behave identically. Everything else that uses the
+main language model — voice commands that need real reasoning, workflows,
+and local-only skills such as clean-message — runs on Gemma 4B instead of a
+32B model, so expect rougher output there. Spoken app names are matched a
+little less reliably.
 
-**The big machine.** Put this in its config — the same models as before
-profiles existed, plus the startup warm-ups:
-
-```yaml
-profile: large
-```
-
-and make sure oMLX has the 32B as well:
+**Switching to `large`.** Set `profile: large` in
+`~/.config/localai/config.yaml`, download the bigger model into oMLX, and
+restart oMLX and LocalAI:
 
 ```bash
+# the 32B language model, into oMLX's model folder (~18 GB)
 hf download mlx-community/Qwen2.5-32B-Instruct-4bit \
   --local-dir ~/.omlx/models/Qwen2.5-32B-Instruct-4bit
+# the app matcher, into the Hugging Face cache (~2.3 GB)
+hf download BAAI/bge-m3 --include "onnx/*"
 ```
 
-A config with **no** `profile:` line gets no preset at all, so an existing
-install behaves exactly as it did until you add one. An unknown name is an
-error, not a silent fallback. `make doctor` warns when the profile wants more
-RAM than the Mac has.
+If the app matcher is missing, LocalAI does not fail: the language model
+picks the app instead, as on `small`.
 
-**Tighter still (8 GB).** Use `profile: small` and override:
+**Changing one thing.** A profile only supplies defaults. Any value you set
+yourself in config.yaml wins, so you can keep a profile and swap a single
+model. For example, to squeeze into an **8 GB** Mac:
 
 ```yaml
+profile: small
 models:
-  whisper_model: "mlx-community/whisper-small-mlx"   # ~0.5 GB; weaker on Polish
+  whisper_model: "mlx-community/whisper-small-mlx"   # ~0.5 GB; less accurate, especially for Polish
 server:
-  preload: []                                       # load everything on first use
+  preload: []                                       # load nothing until it is first used
 ```
 
-oMLX also enforces its own memory limit (default: system RAM − 8 GB) and
-evicts the least recently used model when it runs low; see its README for
+Keep the `profile:` line. Without it nothing is preset and you would have to
+set every model yourself; a misspelt profile name stops LocalAI with an
+error that lists the valid ones.
+
+oMLX also has its own memory limit (by default your RAM minus 8 GB) and
+unloads the least recently used model when it runs low; see its README for
 `--memory-guard`.
 
-**Optional components.** `make install` installs the supported path only.
-The deprecated in-process LLM backend (`llm_backend: "local"`, llama.cpp
-compiled with Metal) is an extra now: `make install-llama`.
+**Optional components.** `make install` installs only what the profiles
+above need. The older in-process language-model backend
+(`llm_backend: "local"`, which runs a GGUF file through llama.cpp instead of
+oMLX) is not installed by default; add it with `make install-llama`.
 
 ---
 

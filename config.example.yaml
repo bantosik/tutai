@@ -1,14 +1,15 @@
 # LocalAI Configuration
 # Copy to ~/.config/localai/config.yaml and adjust paths.
 
-# Machine size. A profile fills in the model choices and what the server
-# loads at startup; anything set further down in this file wins over it.
-#   small — 16GB Macs. One small LLM (gemma 4B) for everything local, no
-#           embedding head, nothing warmed but Whisper. ~7GB resident.
-#   large — 36GB+ Macs. Qwen2.5-32B for the full route, gemma for the fast
-#           one, the bge-m3 open_app head warmed at start. ~27GB resident.
-# Remove the line to have no preset at all (every value from this file and
-# the built-in defaults). See README > Memory profiles.
+# Which set of models to run, sized to this Mac's RAM (Apple menu → About
+# This Mac). It fills in the model choices below and what the server loads
+# at startup; any value you set yourself further down still wins.
+#   small — for 16–32GB. One small language model (Gemma 4B) does all local
+#           work; about 7GB of memory in use.
+#   large — for 36GB or more. Adds the Qwen 2.5 32B model for better answers
+#           and a 2.3GB model that matches spoken app names; about 27GB.
+# Keep this line: without it nothing is preset and every model below would
+# have to be set by hand. See README > Memory profiles.
 profile: small
 
 wake:
@@ -83,9 +84,10 @@ models:
   # Set by the profile (both use gemma).
   # llm_intent_fast_model: "gemma-4-e4b-it-4bit"
 
-  # open_app's embedding head: bge-m3 ONNX, 2.3GB in the server process.
-  # Empty = gemma alone (small profile); "BAAI/bge-m3" once it is in the
-  # Hugging Face cache (large profile).
+  # Matches a spoken app name ("open Safari") to an installed app: the
+  # bge-m3 model, 2.3GB in the server process. Empty = the language model
+  # picks the app alone (small profile). "BAAI/bge-m3" (large profile) needs
+  # it downloaded first: hf download BAAI/bge-m3 --include "onnx/*"
   # app_select_embedder: ""
 
   # --- Anthropic cloud backend (opt-in, per-skill via `backend: haiku`) ---

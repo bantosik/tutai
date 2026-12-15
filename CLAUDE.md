@@ -32,11 +32,28 @@ deck and the `/registers` web console. See
 [`docs/registers.md`](docs/registers.md) and
 [`clients/streamdeck/README.md`](clients/streamdeck/README.md).
 
+## Writing documentation
+
+Write README, config comments and `--help` text for someone who has just
+cloned the repo on a fresh Mac and knows none of its history. Before
+committing a doc change, reread it as that person and fix anything that:
+
+- explains a thing by what it used to be ("as before X existed", "is an
+  extra now", "no longer …") — say what it is and what to do instead;
+- names this repo's internal terms (intent routes, the embedding head,
+  `preload`, a vault's own workflow like do-druku) without saying in plain
+  words what they do for the user;
+- tells an existing install what changed but leaves a new user without the
+  decision they need to make (which option, how to tell, what to run).
+
+History belongs in commit messages and, for operators, in this file.
+
 ## Memory profiles
 
 `profile: small | large` in config.yaml (presets in `config.PROFILES`)
-fills in the model choices and `server.preload`; explicit values win, no
-key = no preset (pre-profile behaviour). `small` runs gemma for both LLM
+fills in the model choices and `server.preload`; explicit values win. No
+key = no preset: only the dataclass defaults, which suit no one, so the
+example config always carries a profile. `small` runs gemma for both LLM
 routes, no bge-m3 head, preloads only Whisper (~7GB, 16GB Mac). `large` is
 the big machine: Qwen2.5-32B + gemma, bge-m3 warmed (~27GB, 36GB+).
 `localai-doctor` warns when the profile outgrows the RAM. README >
