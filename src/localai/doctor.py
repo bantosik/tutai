@@ -260,6 +260,40 @@ def check_outboxes(outboxes: list) -> Result:
     return Result("outboxes", OK, ", ".join(labels))
 
 
+def check_memory_profile(profile: str, ram_gb: float | None) -> Result:
+    """The machine has the memory its config's `profile:` is sized for.
+
+    A warning, never a failure: a profile is a size estimate, and oMLX will
+    still run a model that does not fit — it just swaps until it is useless.
+    That slow death is what this check names before it happens."""
+    from localai.config import PROFILE_MIN_RAM_GB
+
+    if ram_gb is None:
+        return Result("memory profile", WARN, "could not read physical memory")
+    have = f"{ram_gb:.0f}GB RAM"
+    if not profile:
+        return Result(
+            "memory profile", OK, f"{have}; no profile set (config decides each model)"
+        )
+    need = PROFILE_MIN_RAM_GB.get(profile)
+    if need is not None and ram_gb < need:
+        return Result(
+            "memory profile",
+            WARN,
+            f"profile {profile!r} wants {need}GB, this Mac has {have}",
+            "set `profile: small` in ~/.config/localai/config.yaml (README > Memory profiles)",
+        )
+    return Result("memory profile", OK, f"{profile} on {have}")
+
+
+def _ram_gb() -> float | None:
+    out = _run(["sysctl", "-n", "hw.memsize"])
+    try:
+        return int((out or "").strip()) / 1024**3
+    except ValueError:
+        return None
+
+
 def check_auto_models(missing: list[str]) -> Result:
     """Models fetched automatically on first use.
 
@@ -542,6 +576,7 @@ def run_checks(full: bool = False) -> list[Result]:
     if config is not None:
         results.append(check_auto_models(_missing_auto_models(config)))
         results.append(check_outboxes(config.outboxes))
+        results.append(check_memory_profile(config.profile, _ram_gb()))
     if models_cfg is not None and models_cfg.llm_backend == "remote":
         results.append(check_omlx_server(_omlx_status()))
         required = {

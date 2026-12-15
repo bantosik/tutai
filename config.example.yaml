@@ -1,6 +1,16 @@
 # LocalAI Configuration
 # Copy to ~/.config/localai/config.yaml and adjust paths.
 
+# Machine size. A profile fills in the model choices and what the server
+# loads at startup; anything set further down in this file wins over it.
+#   small — 16GB Macs. One small LLM (gemma 4B) for everything local, no
+#           embedding head, nothing warmed but Whisper. ~7GB resident.
+#   large — 36GB+ Macs. Qwen2.5-32B for the full route, gemma for the fast
+#           one, the bge-m3 open_app head warmed at start. ~27GB resident.
+# Remove the line to have no preset at all (every value from this file and
+# the built-in defaults). See README > Memory profiles.
+profile: small
+
 wake:
   word: "hey_jarvis"              # openWakeWord pre-trained: hey_jarvis | alexa | hey_mycroft | hey_rhasspy
   threshold: 0.3                  # 0.0–1.0; raise if you get false triggers, lower if it misses you
@@ -12,8 +22,10 @@ models:
   # repo; with "faster" use a shorthand like "base" or "large-v3". Either way
   # the weights download automatically on first use — `make models` does not
   # fetch them, and `make doctor` warns if the cache is still cold.
-  whisper_model: "mlx-community/whisper-large-v3-turbo"
-  whisper_backend: "mlx"           # "mlx" (Apple Silicon) | "faster" (CPU)
+  # Set by the profile (both use mlx + whisper-large-v3-turbo, ~1.6GB). On
+  # an 8GB Mac try "mlx-community/whisper-small-mlx" — weaker on Polish.
+  # whisper_model: "mlx-community/whisper-large-v3-turbo"
+  # whisper_backend: "mlx"         # "mlx" (Apple Silicon) | "faster" (CPU)
   whisper_language: null           # null = auto-detect, or "pl", "en", "es"
 
   # LLM backend: "local" (llama-cpp-python embedded, default) or
@@ -21,8 +33,9 @@ models:
   # path unlocks prefix-cache reuse — a big win for /intent which sends the
   # same long system prompt every call.
   # "remote" is the supported path: oMLX serves the models from its own store
-  # and this repo never downloads an LLM. See README > Models.
-  llm_backend: "remote"
+  # and this repo never downloads an LLM. See README > Models. Set by the
+  # profile.
+  # llm_backend: "remote"
 
   # --- "local" backend settings (DEPRECATED) ---
   # The in-process llama-cpp path still works but is no longer exercised.
@@ -56,7 +69,9 @@ models:
   #   omlx start
   # `localai-doctor` verifies oMLX is up and has both models below.
   llm_remote_url: ""
-  llm_remote_model: "Qwen2.5-32B-Instruct-4bit"
+  # Set by the profile: small → "gemma-4-e4b-it-4bit" (the same model as the
+  # fast route, so oMLX holds one model), large → "Qwen2.5-32B-Instruct-4bit".
+  # llm_remote_model: "Qwen2.5-32B-Instruct-4bit"
 
   # Small model used for everything that doesn't need the 32B:
   #  - /intent_fast simple-intent classification + structured-output params
@@ -65,7 +80,13 @@ models:
   #  - per-skill `backend: gemma` for short LLM transformations
   #    (translate / rephrase / summarize) — ~3-5× faster than the 32B
   # Empty value disables the fast path; complex intents escalate to /intent.
-  llm_intent_fast_model: "gemma-4-e4b-it-4bit"
+  # Set by the profile (both use gemma).
+  # llm_intent_fast_model: "gemma-4-e4b-it-4bit"
+
+  # open_app's embedding head: bge-m3 ONNX, 2.3GB in the server process.
+  # Empty = gemma alone (small profile); "BAAI/bge-m3" once it is in the
+  # Hugging Face cache (large profile).
+  # app_select_embedder: ""
 
   # --- Anthropic cloud backend (opt-in, per-skill via `backend: haiku`) ---
   # Skills that mark `backend: haiku` in their frontmatter route through
@@ -127,6 +148,12 @@ outboxes: []
 #     path: ~/Outbox/print
 #   - label: blog
 #     path: ~/Sites/blog/drafts
+
+# What localai-server loads at startup, in the background; everything else
+# loads on first use. Set by the profile: small → [whisper],
+# large → [whisper, app_selector].
+# server:
+#   preload: ["whisper"]
 
 models_dir: "~/.local/share/localai/models"
 system_prompt: "You are a helpful assistant. Be concise."

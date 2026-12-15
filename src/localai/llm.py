@@ -43,7 +43,14 @@ class _LocalBackend:
         if not self._config.llm_model:
             raise RuntimeError("No LLM model path configured. Set models.llm_model in config.")
 
-        from llama_cpp import Llama
+        try:
+            from llama_cpp import Llama
+        except ImportError as exc:
+            raise RuntimeError(
+                "llm_backend 'local' needs llama-cpp-python, which is now an "
+                "optional extra: CMAKE_ARGS=\"-DGGML_METAL=on\" "
+                ".venv/bin/pip install -e '.[llama]'  (or use llm_backend: remote)"
+            ) from exc
 
         model_path = str(Path(self._config.llm_model).expanduser())
         with measure("llm.load", model=Path(model_path).name, backend=self.name):

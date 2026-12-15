@@ -1,23 +1,35 @@
 PYTHON ?= python3.13
 VENV := .venv
 BIN := $(VENV)/bin
+# `uv venv` makes a venv with no pip in it, so install through uv when it is
+# there and through the venv's own pip otherwise.
+PIP := $(shell command -v uv >/dev/null 2>&1 && echo "uv pip install --python $(BIN)/python" || echo "$(BIN)/pip install")
 
-.PHONY: types-update venv install install-dev run app models clean \
+.PHONY: types-update venv install install-dev install-llama run app models clean \
         check ci test types doctor monitor deploy
 
 # Create virtual environment.
 # uv is the documented path (scripts/install.sh:28 tells you to run
 # `uv venv && uv sync`, and uv.lock is committed); pip is the fallback.
+# Leaves an existing .venv alone: it also holds the TCC-scoped LocalAI.app
+# bundle (scripts/make-scoped-python.sh), which recreating it would delete.
 venv:
-	@if command -v uv >/dev/null 2>&1; then uv venv; \
+	@if [ -x $(BIN)/python ]; then :; \
+	elif command -v uv >/dev/null 2>&1; then uv venv --python $(PYTHON); \
 	else $(PYTHON) -m venv $(VENV) && $(BIN)/pip install --upgrade pip; fi
 
-# Install with Metal GPU support for llama.cpp
+# Install the supported path: oMLX does the LLM, mlx-whisper does STT on
+# Metal. llama-cpp-python (the deprecated in-process LLM backend) is not
+# built — `make install-llama` adds it.
 install: venv
-	CMAKE_ARGS="-DGGML_METAL=on" $(BIN)/pip install -e .
+	$(PIP) -e ".[mlx]"
 
 install-dev: venv
-	CMAKE_ARGS="-DGGML_METAL=on" $(BIN)/pip install -e ".[dev]"
+	$(PIP) -e ".[mlx,dev]"
+
+# Optional: the deprecated `llm_backend: "local"`, compiled with Metal.
+install-llama: venv
+	CMAKE_ARGS="-DGGML_METAL=on" $(PIP) -e ".[mlx,llama]"
 
 # ── checks ────────────────────────────────────────────────────────────────
 # check : fast, run constantly (also fires from the Claude Code Stop hook)

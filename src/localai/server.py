@@ -240,15 +240,25 @@ _models: _Models | None = None
 _inference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inference")
 
 
+def _start_background(target, name: str) -> None:
+    """A daemon thread for a startup warm-up (a seam for tests)."""
+    threading.Thread(target=target, name=name, daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Startup: build the model holder, then eager-load Whisper on the
-    inference thread so /health responds immediately while STT warms up.
-    LLM and TTS stay lazy (they're bigger and not always needed)."""
+    """Startup: build the model holder, then warm what `server.preload`
+    names in the background so /health responds immediately. Whatever is
+    not preloaded loads lazily on first use. LLM and TTS are always lazy
+    (they're bigger and not always needed)."""
     global _models
     config = load_config()
     _models = _Models(config)
-    logger.info("LocalAI server ready. Eager-loading Whisper in background...")
+    preload = {str(p).strip() for p in config.server.preload}
+    logger.info(
+        "LocalAI server ready (profile=%s). Preloading in background: %s",
+        config.profile or "none", ", ".join(sorted(preload)) or "nothing",
+    )
 
     def _eager_stt() -> None:
         try:
@@ -258,7 +268,8 @@ async def lifespan(app: FastAPI):
 
     # Submit on the same executor inference uses — keeps MLX's per-thread
     # GPU stream consistent between load and later transcribe calls.
-    _inference_executor.submit(_eager_stt)
+    if "whisper" in preload:
+        _inference_executor.submit(_eager_stt)
 
     models = _models
 
@@ -272,7 +283,8 @@ async def lifespan(app: FastAPI):
     # Its own thread, not the inference executor: onnxruntime has no
     # per-thread stream to keep consistent, and parking a 3s load in the
     # single inference slot would delay the first transcription behind it.
-    threading.Thread(target=_eager_app_selector, name="app-select-warm", daemon=True).start()
+    if "app_selector" in preload:
+        _start_background(_eager_app_selector, "app-select-warm")
 
     yield
     logger.info("Shutting down.")

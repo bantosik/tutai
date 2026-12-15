@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -301,6 +302,67 @@ class WorkflowsConfig:
 
 
 @dataclass
+class ServerConfig:
+    """What `localai-server` loads before the first request asks for it.
+
+    `preload` names the components warmed at startup, in the background:
+      - `whisper`      — the configured STT model (every voice command
+                         needs it, so warming it only moves the wait)
+      - `app_selector` — open_app's bge-m3 embedding head, 2.3GB
+    Anything not named still loads, lazily, on the first request that
+    needs it. Empty list = nothing is loaded until it is used.
+    """
+
+    preload: list[str] = field(default_factory=lambda: ["whisper", "app_selector"])
+
+
+# Machine-size presets, selected by `profile:` at the top of config.yaml.
+# A profile only supplies defaults: anything the file sets itself wins, so
+# a profile can be adopted without losing a single override. A config with
+# no `profile:` key gets neither preset — exactly the behaviour from before
+# profiles existed, so an existing install changes nothing until it opts in.
+#
+# Resident memory, roughly (weights + runtime; oMLX's KV cache on top):
+#   small — gemma-4-e4b 4bit for every local LLM call (~4GB in oMLX),
+#           Whisper large-v3-turbo (~1.6GB), no embedding head. ~7GB in all.
+#           Fits a 16GB Mac with room for a browser.
+#   large — Qwen2.5-32B 4bit (~18GB) + gemma (~4GB) in oMLX, Whisper
+#           turbo, bge-m3 head (2.3GB) warmed at start. ~27GB in all;
+#           wants 36GB or more.
+PROFILES: dict[str, dict] = {
+    "small": {
+        "models": {
+            "whisper_backend": "mlx",
+            "whisper_model": "mlx-community/whisper-large-v3-turbo",
+            "llm_backend": "remote",
+            # One model in oMLX instead of two: the "full" route and the
+            # fast route are the same gemma.
+            "llm_remote_model": "gemma-4-e4b-it-4bit",
+            "llm_intent_fast_model": "gemma-4-e4b-it-4bit",
+            # open_app falls back to gemma alone (see app_select.py).
+            "app_select_embedder": "",
+        },
+        "server": {"preload": ["whisper"]},
+    },
+    "large": {
+        "models": {
+            "whisper_backend": "mlx",
+            "whisper_model": "mlx-community/whisper-large-v3-turbo",
+            "llm_backend": "remote",
+            "llm_remote_model": "Qwen2.5-32B-Instruct-4bit",
+            "llm_intent_fast_model": "gemma-4-e4b-it-4bit",
+            "app_select_embedder": "BAAI/bge-m3",
+        },
+        "server": {"preload": ["whisper", "app_selector"]},
+    },
+}
+
+# Physical memory each profile is sized for, in GB. `localai-doctor` warns
+# (never fails) when the machine has less.
+PROFILE_MIN_RAM_GB: dict[str, int] = {"small": 16, "large": 36}
+
+
+@dataclass
 class AppConfig:
     models: ModelConfig = field(default_factory=ModelConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
@@ -316,6 +378,9 @@ class AppConfig:
     # Folders skills and workflows may drop files into, by label.
     outboxes: list[OutboxConfig] = field(default_factory=list)
     workflows: WorkflowsConfig = field(default_factory=lambda: WorkflowsConfig())
+    server: ServerConfig = field(default_factory=ServerConfig)
+    # Which PROFILES preset filled in the defaults; "" = none.
+    profile: str = ""
     models_dir: str = "~/.local/share/localai/models"
     system_prompt: str = "You are a helpful assistant. Be concise."
 
@@ -330,8 +395,24 @@ def _merge_dict(base: dict, override: dict) -> dict:
     return base
 
 
+def apply_profile(data: dict) -> dict:
+    """`data` laid over the preset its `profile:` names. No profile key (or
+    an empty one) returns `data` unchanged; an unknown name raises, because
+    silently running a 32B on a 16GB machine is the failure this exists to
+    prevent."""
+    name = str(data.get("profile") or "").strip()
+    if not name:
+        return data
+    if name not in PROFILES:
+        raise ValueError(
+            f"unknown profile {name!r}; expected one of: {', '.join(sorted(PROFILES))}"
+        )
+    return _merge_dict(copy.deepcopy(PROFILES[name]), data)
+
+
 def _dict_to_config(data: dict) -> AppConfig:
     """Convert a flat/nested dict to AppConfig."""
+    data = apply_profile(data)
     models = ModelConfig(**data.get("models", {}))
     audio = AudioConfig(**data.get("audio", {}))
     wake = WakeConfig(**data.get("wake", {}))
@@ -341,6 +422,7 @@ def _dict_to_config(data: dict) -> AppConfig:
     vaults = [VaultConfig(**v) for v in (data.get("vaults") or [])]
     outboxes = [OutboxConfig(**o) for o in (data.get("outboxes") or [])]
     workflows = WorkflowsConfig(**(data.get("workflows") or {}))
+    server = ServerConfig(**(data.get("server") or {}))
     return AppConfig(
         models=models,
         audio=audio,
@@ -351,6 +433,8 @@ def _dict_to_config(data: dict) -> AppConfig:
         vaults=vaults,
         outboxes=outboxes,
         workflows=workflows,
+        server=server,
+        profile=str(data.get("profile") or "").strip(),
         models_dir=data.get("models_dir", AppConfig.models_dir),
         system_prompt=data.get("system_prompt", AppConfig.system_prompt),
     )

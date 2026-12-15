@@ -32,6 +32,16 @@ deck and the `/registers` web console. See
 [`docs/registers.md`](docs/registers.md) and
 [`clients/streamdeck/README.md`](clients/streamdeck/README.md).
 
+## Memory profiles
+
+`profile: small | large` in config.yaml (presets in `config.PROFILES`)
+fills in the model choices and `server.preload`; explicit values win, no
+key = no preset (pre-profile behaviour). `small` runs gemma for both LLM
+routes, no bge-m3 head, preloads only Whisper (~7GB, 16GB Mac). `large` is
+the big machine: Qwen2.5-32B + gemma, bge-m3 warmed (~27GB, 36GB+).
+`localai-doctor` warns when the profile outgrows the RAM. README >
+Memory profiles has the table and the fresh-Mac install.
+
 ## Server launcher — `run-localai.sh`
 
 `com.localai.server`'s plist execs [`run-localai.sh`](run-localai.sh)
