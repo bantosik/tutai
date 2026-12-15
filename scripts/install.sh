@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the LocalAI menu-bar app as a per-user launchd LaunchAgent.
+# Install LocalAI as two per-user launchd LaunchAgents: server + menu bar.
 #
 # Idempotent — safe to re-run after pulling new code or editing config.
 # It rewrites the plist with the current paths, then bootouts + bootstraps
@@ -7,9 +7,9 @@
 #
 # Pairs with scripts/uninstall.sh.
 #
-# This installs ONLY the menu-bar app (com.localai.menubar). The
-# localai-server LaunchAgent (com.localai.server) is set up separately —
-# the menu app expects it to be reachable at $LOCALAI_SERVER.
+# The menu-bar plist is rewritten every time. The server plist
+# (com.localai.server, which runs run-localai.sh) is written only when there
+# is none, so environment variables added to it by hand survive a re-run.
 
 set -euo pipefail
 
@@ -94,6 +94,55 @@ EOF
 # fresh install would otherwise inherit every past run's output — including
 # old crash loops, which then look current to anyone reading the tail.
 : > /tmp/localai-app.log 2>/dev/null || true
+
+SERVER_LABEL="com.localai.server"
+SERVER_PLIST="$HOME/Library/LaunchAgents/${SERVER_LABEL}.plist"
+if [ ! -f "$SERVER_PLIST" ]; then
+    mkdir -p "$PROJECT_ROOT/output"
+    cat > "$SERVER_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${SERVER_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${PROJECT_ROOT}/run-localai.sh</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>${PROJECT_ROOT}</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>${HOME}</string>
+        <key>LOCALAI_OUTPUT_DIR</key>
+        <string>${PROJECT_ROOT}/output</string>
+        <key>PATH</key>
+        <string>${PROJECT_ROOT}/.venv/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/localai-server.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/localai-server.err.log</string>
+</dict>
+</plist>
+EOF
+    echo "✓ Wrote $SERVER_PLIST"
+fi
+if ! launchctl print "${DOMAIN}/${SERVER_LABEL}" >/dev/null 2>&1; then
+    launchctl bootstrap "${DOMAIN}" "$SERVER_PLIST"
+fi
+# The first start may have to download Whisper (~1.6 GB) before it answers.
+echo "Waiting for the server (the first start can take several minutes)…"
+for _ in $(seq 1 300); do
+    curl -sf -m 2 http://127.0.0.1:8765/health >/dev/null && break
+    sleep 2
+done
 
 # Reload: bootout returns non-zero when the agent isn't currently loaded,
 # which is fine on a first-time install — silence it.

@@ -5,14 +5,22 @@ see `buttons:` in `config.yaml` and "Push buttons" in `CLAUDE.md`.
 No keyboard has those keys, so nothing else uses them; Karabiner turns a
 shortcut or a mouse button into one.
 
-Install:
+Install, or update after editing `localai.json` (needs Karabiner-Elements
+opened once, so that its config exists):
 
 ```bash
-cp clients/karabiner/localai.json ~/.config/karabiner/assets/complex_modifications/
+clients/karabiner/install.py --dry-run    # what it would do
+clients/karabiner/install.py
 ```
 
-then Karabiner-Elements → Complex Modifications → Add predefined rule →
-"LocalAI push buttons" → Enable.
+It backs up `karabiner.json`, adds the rules to the selected profile, keeps
+every rule that is not ours, fills in this repo's path, and links `~/prompts`.
+Run again, it replaces our rules rather than doubling them. Options:
+`--no-mouse`, `--no-right-cmd`, `--no-caps`, and `--terminal` / `--editor`
+with another app's bundle id.
+
+Setting up another Mac: [`docs/drugi-komputer.md`](../../docs/drugi-komputer.md)
+(Polish, for a person) or [`AGENT.md`](AGENT.md) (for a coding agent).
 
 Rules in `localai.json` beyond the two test shortcuts and the mouse:
 
@@ -26,10 +34,9 @@ Rules in `localai.json` beyond the two test shortcuts and the mouse:
 | 1 / 2 / 3 | `~/prompts/review.md` / `plan.md` / `debug.md` to the clipboard |
 | M | ⇧Tab |
 | C / T / E | Claude / Ghostty / PyCharm |
-| V | opens the file whose path is on the clipboard in vim, in a new Ghostty window (`open-in-vim.sh`; the rule expects this repo at `~/projects/localai`) |
+| V | opens the file whose path is on the clipboard in vim, in a new Ghostty window (`open-in-vim.sh`; Ghostty only) |
 
-`~/prompts` is a symlink to this repo's `prompts/`:
-`ln -s "$PWD/prompts" ~/prompts`.
+`~/prompts` is a symlink to this repo's `prompts/`, made by `install.py`.
 
 `localai.json` ships a keyboard test: ⌃⌥D → F18, ⌃⌥K → F19. For a mouse
 button, add a manipulator with `"from": {"pointing_button": "button6"}`

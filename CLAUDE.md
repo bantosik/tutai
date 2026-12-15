@@ -75,6 +75,9 @@ The key used to live inline in the plist, which is world-readable at
 launchd sees neither shell rc nor `config.yaml`, so an env var it sets
 itself was the only other option.
 
+The key is optional. Without one the server still starts, and only skills
+with `backend: haiku` fail.
+
 Two things that will bite:
 
 - **The script must be executable.** launchd execs it directly, and
@@ -100,12 +103,18 @@ launchctl print gui/$(id -u)/com.localai.server | grep -c ANTHROPIC_API_KEY
 ## Install / uninstall
 
 ```bash
-scripts/install.sh      # writes plist, bootstraps + kickstarts agent
+scripts/install.sh      # writes plists, bootstraps + kickstarts agents
 scripts/uninstall.sh    # bootouts + removes plist
 ```
 
 `install.sh` is idempotent — re-run it after pulling new code or editing
 config to pick up changes.
+
+On a fresh Mac it also writes the server's plist. An existing one is left
+alone, so hand-added environment variables survive. Keyboard and mouse
+shortcuts are a separate step, `clients/karabiner/install.py`; an agent
+setting them up should follow
+[`clients/karabiner/AGENT.md`](clients/karabiner/AGENT.md).
 
 ## Restart commands
 

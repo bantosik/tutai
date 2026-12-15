@@ -74,8 +74,13 @@ make doctor
 make run          # menu-bar app (needs Accessibility + Microphone)
 ```
 
-To run it permanently as LaunchAgents (menu bar + server), follow
-`scripts/install.sh` and the server section of `CLAUDE.md`.
+To run it permanently, `scripts/install.sh` installs both LaunchAgents
+(server and menu bar) and starts them.
+
+For keyboard and mouse shortcuts (hold right ⌘ to dictate, a Caps Lock
+layer), see [`clients/karabiner/`](clients/karabiner/README.md). The whole
+setup of another Mac, in Polish, step by step:
+[`docs/drugi-komputer.md`](docs/drugi-komputer.md).
 
 ---
 
