@@ -262,6 +262,20 @@ class VaultConfig:
 
 
 @dataclass
+class OutboxConfig:
+    """A labelled folder finished files are dropped into (outbox.py).
+
+    Skills name the `label`; the path is this machine's business."""
+
+    label: str
+    path: str
+
+    @property
+    def resolved_path(self) -> Path:
+        return Path(self.path).expanduser()
+
+
+@dataclass
 class WorkflowsConfig:
     """Which workflows a person may start by hand, past the proposal.
 
@@ -299,6 +313,8 @@ class AppConfig:
     # honest answer for a fresh install, and one a router must be able to
     # express rather than being forced to pick a wrong home.
     vaults: list[VaultConfig] = field(default_factory=list)
+    # Folders skills and workflows may drop files into, by label.
+    outboxes: list[OutboxConfig] = field(default_factory=list)
     workflows: WorkflowsConfig = field(default_factory=lambda: WorkflowsConfig())
     models_dir: str = "~/.local/share/localai/models"
     system_prompt: str = "You are a helpful assistant. Be concise."
@@ -323,6 +339,7 @@ def _dict_to_config(data: dict) -> AppConfig:
     data_logging = DataLoggingConfig(**data.get("data_logging", {}))
     feedback = FeedbackConfig(**data.get("feedback", {}))
     vaults = [VaultConfig(**v) for v in (data.get("vaults") or [])]
+    outboxes = [OutboxConfig(**o) for o in (data.get("outboxes") or [])]
     workflows = WorkflowsConfig(**(data.get("workflows") or {}))
     return AppConfig(
         models=models,
@@ -332,6 +349,7 @@ def _dict_to_config(data: dict) -> AppConfig:
         data_logging=data_logging,
         feedback=feedback,
         vaults=vaults,
+        outboxes=outboxes,
         workflows=workflows,
         models_dir=data.get("models_dir", AppConfig.models_dir),
         system_prompt=data.get("system_prompt", AppConfig.system_prompt),

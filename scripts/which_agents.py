@@ -64,6 +64,9 @@ OWNERS: dict[str, set[str]] = {
     # The server runs the selector; the menu bar imports installed_apps and
     # the gemma fallback it uses when the server is unreachable.
     "app_select.py": {MENUBAR, SERVER},
+    "outbox.py": {MENUBAR, SERVER},
+    "naming.py": {MENUBAR, SERVER},
+    "pdf.py": {MENUBAR, SERVER},
 }
 
 # Standalone command-line tools: not loaded by either long-running agent, so

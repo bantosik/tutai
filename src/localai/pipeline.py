@@ -1117,6 +1117,14 @@ class Pipeline:
                 "LOCALAI_TOOL_DIR", os.path.expanduser("~/.localai/tools")
             ),
         }
+        # `dispatch.outbox` hands a script the folder itself, for files it
+        # writes on its own (binary, several at once). `output: outbox`
+        # is the other way in: the harness saves stdout there.
+        from localai import outbox
+        box = None
+        if dispatch_spec.get("outbox") or outbox.writes_outbox(dispatch_spec):
+            box = outbox.resolve(self.config.outboxes, dispatch_spec)
+            subprocess_env["LOCALAI_OUTBOX"] = str(box.resolved_path)
         for env_var in (requires.get("env") or []):
             val = os.environ.get(str(env_var))
             if val:
@@ -1197,6 +1205,10 @@ class Pipeline:
                 logger.exception("pbcopy failed for skill %s", skill_name)
         if "notification" in output_spec:
             _notify(f"LocalAI: {skill_name}", ui_text[:200])
+        if box is not None and outbox.writes_outbox(dispatch_spec):
+            sent = outbox.deliver(
+                box, outbox.filename_for(dispatch_spec, stdout, fallback=skill_name), stdout)
+            _notify(f"LocalAI: {skill_name} → outbox", f"{box.label}: {sent.name}")
 
         return f"ok ({len(stdout)} chars stdout)"
 
@@ -1240,12 +1252,19 @@ class Pipeline:
           - `inbox`         — queue in the server-side inbox (review later
                               at /inbox; for background skills that must
                               not interrupt reading)
+          - `outbox`        — write a file into the folder labelled
+                              `dispatch.outbox` (see outbox.py)
           - (extensible: append-to-vault — TODO)
         """
+        from localai import outbox
         from localai.cli_dispatch import _notify
 
         inputs_spec = list(dispatch_spec.get("inputs", []) or [])
         output_spec = str(dispatch_spec.get("output", "notification") or "notification")
+
+        # Before the LLM call: a bad label raises here and costs nothing.
+        box = (outbox.resolve(self.config.outboxes, dispatch_spec)
+               if outbox.writes_outbox(dispatch_spec) else None)
 
         # Collect inputs declared by the skill. Only the requested ones
         # are populated — saves a pbpaste / osascript call when the skill
@@ -1380,6 +1399,21 @@ class Pipeline:
             # Clipboard-only: still flash a brief notification with a tiny
             # preview so the user knows it's done.
             _notify(f"LocalAI: {skill_name}", response[:80])
+
+        # Last of the visible sinks, because a failed delivery raises: the
+        # caller turns that into the error sound and notification, and the
+        # response goes to the clipboard so the LLM call is not wasted.
+        if box is not None:
+            try:
+                sent = outbox.deliver(
+                    box, outbox.filename_for(dispatch_spec, response, fallback=skill_name),
+                    response)
+            except outbox.OutboxError as exc:
+                if not response:
+                    raise
+                _pbcopy(response)
+                raise outbox.OutboxError(f"{exc} — wynik w schowku") from exc
+            _notify(f"LocalAI: {skill_name} → outbox", f"{box.label}: {sent.name}")
 
         spoke = False
         if "speak" in output_spec:

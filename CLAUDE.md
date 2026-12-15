@@ -358,6 +358,41 @@ Descriptions are load-bearing, not documentation:
 undescribed options answering `"AI and technology"` for tango practice
 notes. Bare labels are not a classification prompt.
 
+## Outboxes
+
+Labelled folders a skill or workflow drops a finished file into, for
+something outside LocalAI to collect ([`outbox.py`](src/localai/outbox.py)).
+The inbox is where a result waits for you; an outbox is where it leaves.
+
+```yaml
+# config.yaml                       # SKILL.md, under dispatch
+outboxes:                           output: outbox        # or clipboard+outbox
+  - label: print                    outbox: print         # the label
+    path: ~/Outbox/print            filename: "{date}-{slug}.md"   # optional
+```
+
+Also declare `outbox.write` under `permissions`. `filename` takes `{date}`,
+`{id}` (a timestamp) and `{slug}` (the content's title, or the skill's name
+when it has none); the default is `{id}-{slug}.md`. A name ending in
+`.pdf` renders the content as Markdown onto A4 ([`pdf.py`](src/localai/pdf.py):
+Core Text, no external tools); any other extension saves the text as is.
+
+- **A skill names a label, never a path**, so it can move between machines.
+- **Never overwrites** — a taken name gets `-2`. That includes a workflow
+  re-run, unlike a vault note: the earlier file may already be in use.
+- **Never shows a partial file**, so a folder watcher is safe.
+- **Never creates the folder.** A missing one is a typo or an unmounted
+  disk. An unknown label or missing folder fails *before* the model call;
+  `make doctor` checks both.
+- A workflow has one destination: `outbox` cannot be combined with `vault`
+  or `inbox` there. Its stage record says `outbox:<label>/<file>`. A
+  *global* workflow may use an outbox, since it needs no vault.
+- `kind: shell` / `python` skills get the folder as `$LOCALAI_OUTBOX` when
+  they set `dispatch.outbox`, for files they write themselves. With
+  `output: outbox` the harness saves their stdout instead.
+
+Both agents read `outboxes:` at startup, so restart both after editing it.
+
 ## Workflows — `localai-workflow`
 
 ```bash
@@ -483,16 +518,16 @@ select:
   source: memo | any           # default: memo
   gate: keep | any             # default: keep
 group: session | all           # default: session
-output: vault | inbox
+output: vault | inbox | outbox
 ```
 
 `vault: none` is what makes the majority of a corpus reachable at all —
 most items route nowhere, and before this nothing could touch them. A
 workflow with no owning vault is **global** (`~/.localai/skills/`), and it
 cannot write notes: with no vault there is nowhere to put one, so it must
-declare `output: inbox` and its result is a *proposal*, landing in
-`triage` with `source: agent` and `derived_from` naming the items it came
-from.
+declare `output: outbox` (see *Outboxes*) or `output: inbox`, where its
+result is a *proposal*, landing in `triage` with `source: agent` and
+`derived_from` naming the items it came from.
 
 **One rule is not declarable.** A workflow whose output is the inbox may
 never consume an `agent` item — its own kind of output. Otherwise a
@@ -599,6 +634,10 @@ byte-identical to its source.
 Appended *after* the reject check, deliberately: `reject:` is a judgement
 on what the model produced, and running it over the source transcript
 would refuse a good note for its input.
+
+A result that hits the 4000-token limit on the local backend is recorded
+as `failed` and not written: a note missing its end looks finished to
+whoever reads it. The `haiku` route only logs its stop reason.
 
 ### Running a workflow the classifier declined
 

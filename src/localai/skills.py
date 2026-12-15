@@ -157,6 +157,10 @@ def required_permissions(dispatch: dict[str, Any]) -> set[str]:
     notification sinks, etc.)."""
     kind = dispatch.get("kind", "unknown")
     base = set(_DISPATCH_PERMISSIONS.get(kind, set()))
+    # Any kind: a script gets the folder's path, an LLM skill its response
+    # written there.
+    if dispatch.get("outbox") or "outbox" in str(dispatch.get("output", "") or ""):
+        base.add("outbox.write")
     if kind != "llm":
         return base
     inputs = set(dispatch.get("inputs", []) or [])

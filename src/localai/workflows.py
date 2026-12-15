@@ -41,6 +41,8 @@ import httpx
 from localai.config import AppConfig, VaultConfig, load_config
 from localai.inbox import InboxStore
 from localai.llm_remote import NO_THINKING, resolve_llm_backend
+from localai.naming import slugify, title_of
+from localai import outbox as outbox_module
 from localai import skills as skills_module
 from localai.skills import Skill, SkillRegistry, vault_skill_dirs
 from localai.vault import VaultWriteError, write_note
@@ -534,34 +536,6 @@ def group_items(items: list[dict[str, Any]], how: str) -> list[list[dict[str, An
     return group_by_session(items)
 
 
-_SLUG_STRIP = re.compile(r"[^a-z0-9]+")
-_TITLE = re.compile(r"^#\s+(.+)$|^title:\s*[\"']?(.+?)[\"']?\s*$", re.MULTILINE)
-
-
-def slugify(text: str, limit: int = 60) -> str:
-    """A filename fragment from a generated note's own title.
-
-    Polish diacritics fold to ASCII so the filename is typeable and
-    matches the vault's existing names; anything else becomes a hyphen.
-    """
-    folded = text.lower()
-    for a, b in zip("ąćęłńóśźż", "acelnoszz"):
-        folded = folded.replace(a, b)
-    slug = _SLUG_STRIP.sub("-", folded).strip("-")
-    return slug[:limit].rstrip("-") or "note"
-
-
-def title_of(content: str) -> str:
-    """The note's own title — its first `# ` heading, or a frontmatter
-    `title:`. Empty when it has neither, which the caller must handle
-    rather than writing a file called `note.md` and hoping."""
-    for match in _TITLE.finditer(content):
-        found = match.group(1) or match.group(2)
-        if found and found.strip():
-            return found.strip()
-    return ""
-
-
 # ── running one workflow ─────────────────────────────────────────────────
 
 def model_for(config: AppConfig, skill: Skill) -> str:
@@ -583,6 +557,10 @@ def model_for(config: AppConfig, skill: Skill) -> str:
     if skill.backend and skill.backend != "default":
         return skill.backend
     return config.models.llm_remote_model
+
+
+class TruncatedError(RuntimeError):
+    """The model hit its token limit, so the text stops mid-way."""
 
 
 def _llm(config: AppConfig, skill: Skill, prompt: str) -> str:
@@ -608,7 +586,11 @@ def _llm(config: AppConfig, skill: Skill, prompt: str) -> str:
                               "max_tokens": 4000, "temperature": 0.2,
                               "chat_template_kwargs": NO_THINKING})
         r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"].strip()
+        choice = r.json()["choices"][0]
+        if choice.get("finish_reason") == "length":
+            # A note missing its end looks finished to whoever reads it.
+            raise TruncatedError("result cut off at the 4000-token limit")
+        return choice["message"]["content"].strip()
 
 
 def rejected_by(content: str, patterns: list[str]) -> str | None:
@@ -645,7 +627,11 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
                  redo: bool = False, only_item: str | None = None,
                  override: bool = False) -> int:
     """Run one workflow. `vault` is None for a global one, which cannot
-    write notes and must declare `output: inbox`.
+    write notes and must declare `output: inbox` or `output: outbox`.
+
+    Raises `OutboxError` when the workflow names an outbox that cannot be
+    used — before any model call, and as an exception rather than a zero,
+    because zero means "looked and declined" and this is a broken setup.
 
     `only_item` narrows a pass to the one group that item belongs to —
     what a click in the inbox means. It narrows, it never widens: the
@@ -665,7 +651,15 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
     """
     version = prompt_version(skill.body)
     output_spec = str(skill.dispatch.get("output") or "vault")
-    if "vault" not in output_spec and "inbox" not in output_spec:
+    box = None
+    if outbox_module.writes_outbox(skill.dispatch):
+        if "vault" in output_spec or "inbox" in output_spec:
+            # A stage record holds one `output`. Picking one of two
+            # declared sinks would drop the other without a word.
+            raise outbox_module.OutboxError(
+                f"{skill.name}: a workflow writes to one place, got output: {output_spec}")
+        box = outbox_module.resolve(config.outboxes, skill.dispatch)
+    elif "vault" not in output_spec and "inbox" not in output_spec:
         # A built-in skill declares the sinks its *voice* path uses —
         # `clipboard+notification` — and neither exists here: there is no
         # clipboard to write to and nobody to notify. Of the two sinks a
@@ -673,7 +667,7 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
         output_spec = "inbox"
     if vault is None and "vault" in output_spec:
         log("error", "needs_a_vault", skill=skill.name,
-            detail="a global workflow cannot write notes; declare output: inbox")
+            detail="a global workflow cannot write notes; declare output: inbox or outbox")
         return 0
 
     # Selection is by stage record, not by lane. An item stays in
@@ -748,7 +742,10 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
             # Say which sink, because "would_write path=2026-08-10.md" for
             # something that writes a proposal to the inbox is a plausible
             # sentence about the wrong thing.
-            if "inbox" in output_spec:
+            if box is not None:
+                log("info", "would_deliver", outbox=box.label, from_items=len(group),
+                    prompt_version=version)
+            elif "inbox" in output_spec:
                 log("info", "would_propose", from_items=len(group),
                     prompt_version=version)
             else:
@@ -762,14 +759,23 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
         run_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
         reject = [str(p) for p in (skill.dispatch.get("reject") or [])]
-        content = _strip_fence(_llm(config, skill, prompt))
-        tripped = rejected_by(content, reject)
-        if tripped:
-            # One retry: the failure is stochastic, so the same prompt
-            # usually clears it. Two would be a loop pretending to be a fix.
-            log("warn", "rejected_retrying", path=rel, pattern=tripped)
+        try:
             content = _strip_fence(_llm(config, skill, prompt))
             tripped = rejected_by(content, reject)
+            if tripped:
+                # One retry: the failure is stochastic, so the same prompt
+                # usually clears it. Two would be a loop pretending to be a fix.
+                log("warn", "rejected_retrying", path=rel, pattern=tripped)
+                content = _strip_fence(_llm(config, skill, prompt))
+                tripped = rejected_by(content, reject)
+        except TruncatedError as exc:
+            log("warn", "truncated", path=rel, detail=str(exc))
+            for item in group:
+                store.record_stage(item["id"], stage=skill.name, status="failed",
+                                   run=run_id, prompt_version=version, model=model,
+                                   detail=str(exc),
+                                   seconds=round(time.monotonic() - started, 1))
+            continue
         if tripped:
             log("warn", "rejected", path=rel, pattern=tripped,
                 detail="not written; the items stay unprocessed for a later pass")
@@ -799,6 +805,31 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
             content = content.rstrip() + "\n\n" + render_prompt(
                 appendix, date=date, when=when, ident=ident,
                 memos=render_memos(group), vaults=render_vaults(config)).strip()
+
+        if box is not None:
+            # Always a new file, even on a re-run: the previous one has
+            # left, and whoever took it may still be using that name.
+            try:
+                sent = outbox_module.deliver(box, outbox_module.filename_for(
+                    skill.dispatch, content, fallback=skill.name,
+                    date=date, ident=ident), content)
+            except outbox_module.OutboxError as exc:
+                log("warn", "skipped", outbox=box.label, error=str(exc))
+                for item in group:
+                    store.record_stage(item["id"], stage=skill.name, status="failed",
+                                       run=run_id, prompt_version=version, model=model,
+                                       detail=str(exc)[:200])
+                continue
+            for item in group:
+                store.record_stage(item["id"], stage=skill.name, status="ok",
+                                   run=run_id, prompt_version=version, model=model,
+                                   output=f"outbox:{box.label}/{sent.name}", detail=by_hand,
+                                   seconds=round(time.monotonic() - started, 1),
+                                   chars=len(content))
+            log("info", "delivered", outbox=box.label, file=sent.name,
+                from_items=len(group), chars=len(content))
+            written += 1
+            continue
 
         if "inbox" in output_spec:
             # Which lane depends on what the result *is*, and the two are
@@ -894,6 +925,14 @@ def run_workflow(config: AppConfig, store: InboxStore, vault: VaultConfig | None
 
 
 def main() -> int:
+    try:
+        return _main()
+    except outbox_module.OutboxError as exc:
+        log("error", "outbox", detail=str(exc))
+        return 2
+
+
+def _main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("command",
                     help="'triage', 'propose', or a workflow name (e.g. class-note)")

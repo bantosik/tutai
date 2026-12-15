@@ -117,6 +117,17 @@ vaults: []
 #         model given undescribed options stops classifying and picks one.
 #         See docs/routing-eval.md.
 
+# Outboxes — labelled folders that skills and workflows drop files into,
+# for something outside LocalAI to pick up (a sync folder, a script, another
+# app). A skill names the label under `dispatch.outbox`; the path stays here.
+# The folder must already exist: a missing one is reported, never created.
+outboxes: []
+# outboxes:
+#   - label: print
+#     path: ~/Outbox/print
+#   - label: blog
+#     path: ~/Sites/blog/drafts
+
 models_dir: "~/.local/share/localai/models"
 system_prompt: "You are a helpful assistant. Be concise."
 

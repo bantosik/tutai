@@ -243,6 +243,23 @@ def check_log_sizes(sizes: dict[Path, int], limit_mb: int = LOG_SIZE_WARN_MB) ->
     return Result("log sizes", OK, f"all under {limit_mb}MB")
 
 
+def check_outboxes(outboxes: list) -> Result:
+    """Labels are unique and every folder is there to be written to."""
+    if not outboxes:
+        return Result("outboxes", OK, "none configured")
+    labels = [o.label for o in outboxes]
+    problems = [f"duplicate label {x!r}" for x in sorted({x for x in labels if labels.count(x) > 1})]
+    for o in outboxes:
+        if not o.resolved_path.is_dir():
+            problems.append(f"{o.label}: folder not found: {o.resolved_path}")
+        elif not os.access(o.resolved_path, os.W_OK):
+            problems.append(f"{o.label}: not writable: {o.resolved_path}")
+    if problems:
+        return Result("outboxes", FAIL, "; ".join(problems),
+                      "create the folder, or fix outboxes: in ~/.config/localai/config.yaml")
+    return Result("outboxes", OK, ", ".join(labels))
+
+
 def check_auto_models(missing: list[str]) -> Result:
     """Models fetched automatically on first use.
 
@@ -524,6 +541,7 @@ def run_checks(full: bool = False) -> list[Result]:
     models_cfg = getattr(config, "models", None)
     if config is not None:
         results.append(check_auto_models(_missing_auto_models(config)))
+        results.append(check_outboxes(config.outboxes))
     if models_cfg is not None and models_cfg.llm_backend == "remote":
         results.append(check_omlx_server(_omlx_status()))
         required = {

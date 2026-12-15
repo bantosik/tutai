@@ -1146,7 +1146,11 @@ async def skills_classify(req: SkillClassifyRequest) -> dict[str, Any]:
     # to gemma would let it route to a skill that immediately fails at
     # dispatch with "bin not found". The user sees the dep error once at
     # load time; the classifier doesn't repeat it.
-    skills = [s for s in skill_objs if s is not None and s.is_active]
+    # A workflow with no triggers is started from the inbox, on an item. Spoken,
+    # it would run with nothing to work on — and deliver that. Built-ins like
+    # key-points are both, and their triggers are what says so.
+    skills = [s for s in skill_objs if s is not None and s.is_active
+              and (s.triggers or not s.is_workflow)]
     if not skills:
         return {"name": "none", "reason": "no active skills loaded"}
 
@@ -1513,6 +1517,14 @@ async def skills_run(req: SkillRunRequest) -> dict[str, Any]:
     inputs = list(dispatch.get("inputs", []) or [])
     output_spec = str(dispatch.get("output", "notification") or "notification")
 
+    from localai import outbox
+    box = None
+    if outbox.writes_outbox(dispatch):
+        try:
+            box = outbox.resolve(m.config.outboxes, dispatch)
+        except outbox.OutboxError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     context: dict[str, str] = {"transcript": req.transcript}
     if "clipboard" in inputs or "selection" in inputs:
         context["clipboard"] = await _run_in_thread(_reg_pbpaste)
@@ -1567,6 +1579,21 @@ async def skills_run(req: SkillRunRequest) -> dict[str, Any]:
         await _run_in_thread(_srv_notify, f"LocalAI: {skill.name}", note)
     elif output_spec == "clipboard":
         await _run_in_thread(_srv_notify, f"LocalAI: {skill.name}", response[:80])
+
+    if box is not None:
+        try:
+            sent = await asyncio.to_thread(
+                outbox.deliver, box,
+                outbox.filename_for(dispatch, response, fallback=skill.name), response)
+            out_note = f"{box.label}: {sent.name}"
+        except outbox.OutboxError as exc:
+            logger.exception("[skills.run] outbox delivery failed for %s", skill.name)
+            out_note = str(exc)
+            if not empty:
+                await _run_in_thread(_reg_pbcopy, response)
+                out_note += " — wynik w schowku"
+        note = f"{note}; {out_note}" if note else out_note
+        await _run_in_thread(_srv_notify, f"LocalAI: {skill.name} → outbox", out_note)
 
     logger.info("[skills.run] %s output=%s chars=%d empty=%s",
                 skill.name, output_spec, len(response), empty)

@@ -472,7 +472,8 @@ function previewText(i) {
 }
 
 // Both ends of the edge were already stored and neither was ever read:
-// `stages[<workflow>].output` is "inbox:<id>" or "<vault>:<path>", and
+// `stages[<workflow>].output` is "inbox:<id>", "<vault>:<path>" or
+// "outbox:<label>/<file>", and
 // `derived_from` on the produced item names what it came from. Written
 // and discarded is how a link stops existing in practice.
 function linkedItem(id) {
