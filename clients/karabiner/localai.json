@@ -135,6 +135,338 @@
           ]
         }
       ]
+    },
+    {
+      "description": "LocalAI: right ⌘ → F18 (dictation: hold = push-to-talk, tap = start/stop)",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "right_command",
+            "modifiers": {
+              "optional": [
+                "any"
+              ]
+            }
+          },
+          "to": [
+            {
+              "key_code": "f18"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "Caps layer: tap → Esc; G fix grammar, B explain error, K commit message (selection → local model → clipboard); 1/2/3 prompts; M → ⇧Tab; C/T/E → Claude/Ghostty/PyCharm; V → open clipboard path in vim",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "caps_lock",
+            "modifiers": {
+              "optional": [
+                "any"
+              ]
+            }
+          },
+          "to": [
+            {
+              "set_variable": {
+                "name": "caps_layer",
+                "value": 1
+              }
+            }
+          ],
+          "to_after_key_up": [
+            {
+              "set_variable": {
+                "name": "caps_layer",
+                "value": 0
+              }
+            }
+          ],
+          "to_if_alone": [
+            {
+              "key_code": "escape"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "g",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "key_code": "c",
+              "modifiers": [
+                "left_command"
+              ]
+            },
+            {
+              "shell_command": "~/projects/localai/clients/karabiner/run-skill.sh fix-grammar 'Popraw tekst'"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "b",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "key_code": "c",
+              "modifiers": [
+                "left_command"
+              ]
+            },
+            {
+              "shell_command": "~/projects/localai/clients/karabiner/run-skill.sh explain-error 'Wyjaśnij błąd'"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "k",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "key_code": "c",
+              "modifiers": [
+                "left_command"
+              ]
+            },
+            {
+              "shell_command": "~/projects/localai/clients/karabiner/run-skill.sh commit-message 'Commit message'"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "1",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "shell_command": "LC_CTYPE=UTF-8 pbcopy < ~/prompts/review.md"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "2",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "shell_command": "LC_CTYPE=UTF-8 pbcopy < ~/prompts/plan.md"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "3",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "shell_command": "LC_CTYPE=UTF-8 pbcopy < ~/prompts/debug.md"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "m",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "key_code": "tab",
+              "modifiers": [
+                "left_shift"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "c",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "shell_command": "open -b com.anthropic.claudefordesktop"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "t",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "shell_command": "open -b com.mitchellh.ghostty"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "e",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "shell_command": "open -b com.jetbrains.pycharm"
+            }
+          ]
+        },
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "v",
+            "modifiers": {
+              "optional": [
+                "caps_lock"
+              ]
+            }
+          },
+          "conditions": [
+            {
+              "type": "variable_if",
+              "name": "caps_layer",
+              "value": 1
+            }
+          ],
+          "to": [
+            {
+              "shell_command": "~/projects/localai/clients/karabiner/open-in-vim.sh"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
