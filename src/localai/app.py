@@ -279,6 +279,7 @@ class LocalAIApp(rumps.App):
             max_command_s=self.config.wake.max_command_duration,
             on_state_change=self._on_state_change,
             on_command_audio=self._on_command_audio,
+            on_mic_error=self._on_mic_error,
             data_logger=self._datalog,
             # Trigger detection — runs prefix-STT against the same backend
             # that does the final pass and matches the result against the
@@ -352,7 +353,13 @@ class LocalAIApp(rumps.App):
                     file=sys.stderr, flush=True,
                 )
         if not self._wake_listener.request_capture(match):
-            print("[buttons] ignored: listener paused", file=sys.stderr, flush=True)
+            print("[buttons] ignored: listener stopped", file=sys.stderr, flush=True)
+
+    def _on_mic_error(self) -> None:
+        """A button pressed while paused could not open the microphone."""
+        from localai.cli_dispatch import _notify
+        _play_sound_async(self.config.feedback.sound_error)
+        _notify("LocalAI", "Could not open the microphone. Check Sound → Input.")
 
     def _on_button_release(self) -> None:
         """Push-to-talk: letting go of a held button ends its capture. After

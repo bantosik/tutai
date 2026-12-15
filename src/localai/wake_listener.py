@@ -78,6 +78,12 @@ _WAKE_COOLDOWN_S = 0.6
 _OPEN_STREAM_RETRIES = 3
 _OPEN_STREAM_RETRY_DELAY_S = 0.2
 
+# A Bluetooth headset delivers exact digital zeros for a while after its mic
+# opens (0.5-1.6s measured on a Logitech Zone Vibe 100). A capture that opens
+# the mic waits for real samples, so the start sound means "speak now". Past
+# this long it starts anyway: the mic may simply be muted in hardware.
+_MIC_LIVE_TIMEOUT_S = 3.0
+
 # Run command-capture VAD with a more permissive threshold than the wake
 # detector — soft speech / mid-sentence pauses dip below 0.5, which would
 # otherwise truncate the utterance early.
@@ -198,12 +204,14 @@ class WakeListener:
         match_trigger: Callable[[str], "TriggerMatch | None"] | None = None,
         prefix_trigger_s: float = 2.0,
         snapshot_factory: Callable[[], Any] | None = None,
+        on_mic_error: Callable[[], None] | None = None,
     ) -> None:
         self._audio_config = audio_config
         self._wake_word = wake_word
         self._wake_threshold = wake_threshold
         self._on_state_change = on_state_change
         self._on_command_audio = on_command_audio
+        self._on_mic_error = on_mic_error
         # Default capture profile (used until/unless trigger detection swaps
         # it mid-flight). Lenient default leaves a window for prefix-STT to
         # finish before the silence detector finalizes the utterance.
@@ -243,6 +251,13 @@ class WakeListener:
         self._stream: sd.InputStream | None = None
         self._lock = threading.RLock()
         self._state = S_STOPPED
+        # Guards opening and closing the mic. Taken before _lock, never while
+        # holding it: closing waits for the audio callback to return, and the
+        # callback takes _lock.
+        self._stream_lock = threading.RLock()
+        # Where a capture returns to: PAUSED when a button started it while
+        # the wake word was off, LISTENING otherwise.
+        self._rest_state = S_LISTENING
         # In-flight workers: each captured utterance spawns one. Exposed to
         # the UI so it can show a "N processing" hint while still listening.
         self._inflight = 0
@@ -261,6 +276,7 @@ class WakeListener:
         # Letting go sets _finish_request, consumed like _capture_request.
         self._button_held = False
         self._finish_request = False
+        self._mic_wait_until = 0.0
         # monotonic-time stamp; wake-word fires before this are dropped.
         self._wake_cooldown_until: float = 0.0
         # VAD diagnostics — reset on each enter_armed, reported on finalize.
@@ -276,7 +292,7 @@ class WakeListener:
     # ── public API ───────────────────────────────────────────────────────
 
     def start(self) -> None:
-        with self._lock:
+        with self._stream_lock, self._lock:
             if self._state != S_STOPPED:
                 return
             self._load_models()
@@ -284,25 +300,35 @@ class WakeListener:
             self._set_state(S_LISTENING)
 
     def stop(self) -> None:
-        with self._lock:
+        with self._stream_lock:
+            with self._lock:
+                self._capture_request = None
+                self._set_state(S_STOPPED)
             self._close_stream()
-            self._set_state(S_STOPPED)
 
     def pause(self) -> None:
-        """Close the input stream so macOS clears the orange mic indicator."""
-        with self._lock:
-            if self._state in (S_PAUSED, S_STOPPED):
-                return
+        """Stop listening for the wake word, and close the input stream so
+        macOS clears the orange mic indicator. Buttons keep working: a press
+        opens the mic for that one capture (see request_capture)."""
+        with self._stream_lock:
+            with self._lock:
+                if self._state in (S_PAUSED, S_STOPPED):
+                    return
+                self._command_chunks = []
+                self._capture_request = None
+                self._set_state(S_PAUSED)
             self._close_stream()
-            self._command_chunks = []
-            self._set_state(S_PAUSED)
+            with self._lock:
+                # The last callback may have armed while we were closing.
+                # Without a stream that capture would never end.
+                self._set_state(S_PAUSED)
 
     def resume(self) -> bool:
-        """Reopen the mic stream. Returns False if the input device could
-        not be reopened — the listener stays PAUSED so the caller can tell
-        the user instead of leaving a dead 'listening' state behind."""
-        with self._lock:
-            if self._state != S_PAUSED:
+        """Listen for the wake word again. Returns False if the input device
+        could not be reopened — the listener stays PAUSED so the caller can
+        tell the user instead of leaving a dead 'listening' state behind."""
+        with self._stream_lock:
+            if not self.is_paused:
                 return True
             try:
                 self._open_stream()
@@ -313,7 +339,11 @@ class WakeListener:
                 # repaints the paused label/icon after the failed click.
                 self._emit_state()
                 return False
-            self._set_state(S_LISTENING)
+            with self._lock:
+                # A button capture may be running; it then ends in LISTENING.
+                self._rest_state = S_LISTENING
+                if self._state == S_PAUSED:
+                    self._set_state(S_LISTENING)
             return True
 
     def cancel(self) -> None:
@@ -337,13 +367,21 @@ class WakeListener:
 
         Second press while ARMED stops the capture early, which is what
         a long dictation wants: stop when you are done, not after four
-        seconds of silence. Returns False when there is no open mic
-        (paused/stopped) so the caller can say so."""
+        seconds of silence.
+
+        Pausing only turns the wake word off. A press while PAUSED opens the
+        mic for this one capture and closes it afterwards. Opening takes a
+        moment, so it happens on a thread: the caller is an event-tap
+        callback. Returns False only when the listener is stopped."""
         with self._lock:
-            if self._state not in (S_LISTENING, S_ARMED):
+            if self._state == S_STOPPED:
                 return False
             self._capture_request = (match,)
-            return True
+            paused = self._state == S_PAUSED
+            self._mic_wait_until = time.monotonic() + _MIC_LIVE_TIMEOUT_S
+        if paused:
+            threading.Thread(target=self._open_for_capture, daemon=True).start()
+        return True
 
     def set_button_held(self, held: bool) -> None:
         """While held, a pause in speech does not end the capture."""
@@ -364,7 +402,11 @@ class WakeListener:
 
     @property
     def is_paused(self) -> bool:
-        return self._state == S_PAUSED
+        """Whether the wake word is off, also during a button capture."""
+        with self._lock:
+            return self._state == S_PAUSED or (
+                self._state == S_ARMED and self._rest_state == S_PAUSED
+            )
 
     # ── internals ────────────────────────────────────────────────────────
 
@@ -482,6 +524,43 @@ class WakeListener:
         assert last is not None
         raise last
 
+    def _open_for_capture(self) -> None:
+        """Open the mic for a button pressed while paused. The pending
+        request is picked up by the first audio callback."""
+        with self._stream_lock:
+            with self._lock:
+                if self._capture_request is None and self._state != S_ARMED:
+                    return
+            started = time.monotonic()
+            try:
+                self._open_stream()
+            except Exception:
+                logger.exception("button: could not open the input stream")
+                _log("button: capture failed — input stream could not be opened")
+                with self._lock:
+                    self._capture_request = None
+                    self._finish_request = False
+                    self._set_state(S_PAUSED)
+                if self._on_mic_error is not None:
+                    self._on_mic_error()
+                return
+            _log(f"button: mic opened while paused in {time.monotonic() - started:.2f}s")
+
+    def _return_to_rest(self) -> None:
+        """End of a capture (caller holds _lock). Runs in the audio callback,
+        which cannot close its own stream, so that goes to a thread."""
+        self._set_state(self._rest_state)
+        if self._rest_state == S_PAUSED:
+            threading.Thread(target=self._close_if_paused, daemon=True).start()
+
+    def _close_if_paused(self) -> None:
+        with self._stream_lock:
+            with self._lock:
+                # Pressed again, or resumed, before this thread got here.
+                if self._state != S_PAUSED or self._capture_request is not None:
+                    return
+            self._close_stream()
+
     def _close_stream(self) -> None:
         if self._stream is None:
             return
@@ -496,6 +575,8 @@ class WakeListener:
             logger.debug("sd input status: %s", status)
         chunk = indata[:, 0].copy()
         if self._capture_request is not None:
+            if self._state == S_PAUSED and not self._mic_is_live(chunk):
+                return
             self._apply_capture_request(chunk)
             return
         if self._finish_request:
@@ -535,6 +616,20 @@ class WakeListener:
         _log(f"wake fired score={score:.2f}")
         self._enter_armed(chunk, score)
 
+    def _mic_is_live(self, chunk: np.ndarray) -> bool:
+        """Whether a capture that had to open the mic can start now. If the
+        button was let go before that, drops the request: nothing was heard,
+        and transcribing silence makes up words."""
+        with self._lock:
+            if self._finish_request:
+                self._finish_request = False
+                self._capture_request = None
+                _log("button: released before the mic was live, nothing captured")
+                self._rest_state = S_PAUSED
+                self._return_to_rest()
+                return False
+        return bool(np.any(chunk)) or time.monotonic() >= self._mic_wait_until
+
     def _apply_capture_request(self, chunk: np.ndarray) -> None:
         """Audio-thread half of request_capture()."""
         with self._lock:
@@ -547,7 +642,7 @@ class WakeListener:
             self._command_chunks.append(chunk)
             _log("button: stop capture")
             self._finalize_command(reason="button")
-        elif state == S_LISTENING:
+        elif state in (S_LISTENING, S_PAUSED):
             name = (
                 match.payload.get("skill_name")
                 if match is not None and isinstance(match.payload, dict)
@@ -613,6 +708,7 @@ class WakeListener:
                     self._oww.reset()
                 except Exception:
                     logger.exception("openWakeWord reset failed")
+            self._rest_state = self._state
             self._set_state(S_ARMED)
         self._play_beep(_BEEP_WAKE)
 
@@ -631,7 +727,7 @@ class WakeListener:
                 cancelled_wake = self._current_wake_score
                 self._command_chunks = []
                 self._wake_cooldown_until = time.monotonic() + _WAKE_COOLDOWN_S
-                self._set_state(S_LISTENING)
+                self._return_to_rest()
             _log("armed cancelled")
             peak = (
                 float(np.max(np.abs(cancelled_audio)))
@@ -740,7 +836,8 @@ class WakeListener:
             self._snapshot = None
             # Return to LISTENING immediately so a fresh wake word can fire
             # (after the cooldown) while this utterance is still in STT.
-            self._set_state(S_LISTENING)
+            # Or to PAUSED, if a button started this with the wake word off.
+            self._return_to_rest()
         secs = len(audio) / SAMPLE_RATE if len(audio) else 0.0
         ticks = self._vad_above + self._vad_below
         vad_mean = self._vad_sum / ticks if ticks else 0.0

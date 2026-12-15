@@ -265,7 +265,18 @@ long dictation without waiting out the silence window. **Holding** one is
 push-to-talk: while it is down a pause does not end the capture, and
 letting go does. Under `buttons.HOLD_S` (0.6s) it was a tap. The release
 goes through `finish_capture`, which never *starts* a capture, so a
-release after the capture already ended cannot open a new one. Configure under
+release after the capture already ended cannot open a new one.
+
+**Pause Listening turns off the wake word only.** A button pressed while
+paused opens the mic for that one capture and closes it again, so the
+orange indicator shows only while recording. `_stream_lock` guards opening
+and closing and is never taken while holding `_lock`: closing waits for the
+audio callback, which needs `_lock`. A
+Bluetooth headset sends exact zeros for the first 0.5-1.6s after opening,
+so the capture, and the start sound, wait for the first real sample
+(`_mic_is_live`, at most 3s). Speech before the sound is lost.
+
+Configure under
 `buttons:` in `config.yaml` (`enabled`, `dictation`, `command`,
 `dictation_skill`, `dictation_paste`, `dictation_silence_s` — 0 keeps the skill's 4s; 2s was tried and cut off thinking pauses — `swallow`); a bad binding logs `[buttons] disabled:`
 and leaves the wake word alone.

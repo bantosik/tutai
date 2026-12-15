@@ -7,14 +7,16 @@ so it is not exercised here; everything it delegates to is."""
 from __future__ import annotations
 
 import threading
+import time
 
 import numpy as np
 import pytest
+import sounddevice as sd
 
 from localai import buttons, wake_listener
 from localai.buttons import Binding, ButtonMap, parse_binding
-from localai.wake_listener import S_ARMED, S_LISTENING, S_PAUSED, CaptureProfile, TriggerMatch
-from tests.helpers import make_listener
+from localai.wake_listener import S_ARMED, S_LISTENING, S_PAUSED, S_STOPPED, CaptureProfile, TriggerMatch
+from tests.helpers import FakeStream, make_listener
 
 # ── parse_binding ────────────────────────────────────────────────────────
 
@@ -66,7 +68,8 @@ _DICTATION = TriggerMatch(
 
 
 def _chunk() -> np.ndarray:
-    return np.zeros((wake_listener.OWW_FRAME, 1), dtype=np.float32)
+    # Quiet, but not digital silence: that is a mic which is not live yet.
+    return np.full((wake_listener.OWW_FRAME, 1), 1e-4, dtype=np.float32)
 
 
 @pytest.fixture
@@ -160,7 +163,124 @@ def test_release_never_starts_a_capture(listener) -> None:
     assert listener.dispatched == []
 
 
-def test_paused_listener_refuses(listener) -> None:
-    listener._state = S_PAUSED
+def test_stopped_listener_refuses(listener) -> None:
+    listener._state = S_STOPPED
     assert listener.request_capture(None) is False
     assert listener._capture_request is None
+
+
+# ── buttons while the wake word is paused ────────────────────────────────
+
+
+def _wait(condition) -> None:
+    deadline = time.monotonic() + 2.0
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.005)
+
+
+@pytest.fixture
+def paused(listener, monkeypatch):
+    listener.streams = []
+
+    def new_stream():
+        listener.streams.append(FakeStream())
+        return listener.streams[-1]
+
+    monkeypatch.setattr(listener, "_new_stream", new_stream)
+    listener._stream = FakeStream()
+    listener.pause()
+    assert listener.state == S_PAUSED and listener._stream is None
+    return listener
+
+
+def test_button_while_paused_captures_then_closes_the_mic(paused) -> None:
+    assert paused.request_capture(_DICTATION) is True
+    _wait(lambda: paused._stream is not None)
+    _tick(paused, 2)
+    assert paused.state == S_ARMED
+    assert paused.is_paused, "the wake word is still off during the capture"
+    paused.finish_capture()
+    _tick(paused)
+    assert paused.state == S_PAUSED
+    assert paused.done.wait(2.0)
+    assert paused.dispatched[0][1] is _DICTATION
+    _wait(lambda: paused._stream is None)
+    assert paused.streams[0].closed
+
+
+def _dead_tick(listener) -> None:
+    zeros = np.zeros((wake_listener.OWW_FRAME, 1), dtype=np.float32)
+    listener._audio_callback(zeros, wake_listener.OWW_FRAME, None, None)
+
+
+def test_capture_starts_once_the_opened_mic_is_live(paused) -> None:
+    paused.request_capture(_DICTATION)
+    _wait(lambda: paused._stream is not None)
+    _dead_tick(paused)
+    assert paused.state == S_PAUSED, "no start sound while the headset sends zeros"
+    _tick(paused)
+    assert paused.state == S_ARMED
+
+
+def test_mic_that_stays_silent_starts_after_the_timeout(paused, monkeypatch) -> None:
+    monkeypatch.setattr(wake_listener, "_MIC_LIVE_TIMEOUT_S", 0.0)
+    paused.request_capture(_DICTATION)
+    _wait(lambda: paused._stream is not None)
+    _dead_tick(paused)
+    assert paused.state == S_ARMED
+
+
+def test_release_before_the_mic_is_live_captures_nothing(paused) -> None:
+    paused.request_capture(_DICTATION)
+    _wait(lambda: paused._stream is not None)
+    paused.finish_capture()
+    _dead_tick(paused)
+    assert paused.state == S_PAUSED and paused._capture_request is None
+    _wait(lambda: paused._stream is None)
+    assert paused.dispatched == []
+
+
+def test_cancel_while_paused_returns_to_paused(paused) -> None:
+    paused.request_capture(None)
+    _wait(lambda: paused._stream is not None)
+    _tick(paused)
+    paused.cancel()
+    _tick(paused)
+    assert paused.state == S_PAUSED
+    _wait(lambda: paused._stream is None)
+    assert paused.dispatched == []
+
+
+def test_press_before_the_mic_closed_keeps_it(paused) -> None:
+    """The closing thread must not take the mic from a new capture."""
+    paused._stream = FakeStream()
+    paused._capture_request = (_DICTATION,)
+    paused._close_if_paused()
+    assert paused._stream is not None
+
+
+def test_resume_during_a_button_capture_ends_listening(paused) -> None:
+    paused.request_capture(_DICTATION)
+    _wait(lambda: paused._stream is not None)
+    _tick(paused)
+    assert paused.resume() is True
+    assert paused.state == S_ARMED and not paused.is_paused
+    paused.finish_capture()
+    _tick(paused)
+    assert paused.state == S_LISTENING
+    assert paused._stream is not None
+
+
+def test_mic_that_will_not_open_is_reported(paused, monkeypatch) -> None:
+    errors: list[int] = []
+    paused._on_mic_error = lambda: errors.append(1)
+
+    def fail():
+        raise sd.PortAudioError("Error opening InputStream", -9986)
+
+    monkeypatch.setattr(paused, "_open_stream", fail)
+    paused.request_capture(_DICTATION)
+    _wait(lambda: errors)
+    assert paused.state == S_PAUSED
+    assert paused._capture_request is None
