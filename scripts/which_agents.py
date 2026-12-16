@@ -7,7 +7,7 @@ restart looks exactly like "my change didn't work". Encoding it once lets
 both `scripts/deploy.sh` and the Claude Code PostToolUse hook read from the
 same source.
 
-    scripts/which_agents.py src/localai/server.py
+    scripts/which_agents.py src/tutai/server.py
     → server
 
     scripts/which_agents.py                       # reads git status
@@ -29,7 +29,7 @@ MENUBAR = "menubar"
 SERVER = "server"
 STREAMDECK = "streamdeck"
 
-# Explicit per-module ownership. Anything under src/localai/ that is NOT
+# Explicit per-module ownership. Anything under src/tutai/ that is NOT
 # listed here falls through to BOTH — the server imports broadly ("anything
 # imported by the server" in CLAUDE.md), so guessing "no restart" for an
 # unknown module would be the dangerous direction to be wrong in.
@@ -82,23 +82,23 @@ NO_RESTART = {
     "ingest.py",
 }
 
-LABELS = {MENUBAR: "com.localai.menubar", SERVER: "com.localai.server"}
+LABELS = {MENUBAR: "com.tutai.menubar", SERVER: "com.tutai.server"}
 
 
 def _rel(raw: str) -> str:
     """Repo-relative POSIX path for `raw`, which may be absolute.
 
     Matching on path *components* is not safe here: the project directory is
-    itself named "localai", so `"localai" in Path(p).parts` is true for every
+    itself named "tutai", so `"tutai" in Path(p).parts` is true for every
     file in the repo — including tests and docs. Anchoring on the
-    "src/localai/" prefix is what actually identifies package code.
+    "src/tutai/" prefix is what actually identifies package code.
     """
     p = Path(raw)
     parts = list(p.parts)
-    # Find the package root: the last "src" immediately followed by "localai".
+    # Find the package root: the last "src" immediately followed by "tutai".
     for i in range(len(parts) - 1, 0, -1):
-        if parts[i - 1] == "src" and parts[i] == "localai":
-            return "/".join(["src", "localai", *parts[i + 1 :]])
+        if parts[i - 1] == "src" and parts[i] == "tutai":
+            return "/".join(["src", "tutai", *parts[i + 1 :]])
     for i in range(len(parts) - 1, 0, -1):
         if parts[i - 1] == "clients" and parts[i] == "streamdeck":
             return "/".join(["clients", "streamdeck", *parts[i + 1 :]])
@@ -121,9 +121,9 @@ def agents_for(paths: list[str]) -> set[str]:
             agents |= {MENUBAR, SERVER}
             continue
 
-        if rel.startswith("src/localai/") and rel.endswith(".py"):
+        if rel.startswith("src/tutai/") and rel.endswith(".py"):
             # Skill definitions are read from disk per invocation.
-            if rel.startswith("src/localai/skills_builtin/"):
+            if rel.startswith("src/tutai/skills_builtin/"):
                 continue
             if name in NO_RESTART:
                 continue
@@ -179,7 +179,7 @@ def main() -> None:
     uid = os.getuid()
     for agent in sorted(agents):
         if agent == STREAMDECK:
-            print("cd clients/streamdeck && npm run pack && open com.localai.registers.streamDeckPlugin")
+            print("cd clients/streamdeck && npm run pack && open com.tutai.registers.streamDeckPlugin")
         else:
             print(f"launchctl kickstart -k gui/{uid}/{LABELS[agent]}")
 

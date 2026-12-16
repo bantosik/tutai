@@ -11,7 +11,7 @@ PIP := $(shell command -v uv >/dev/null 2>&1 && echo "uv pip install --python $(
 # Create virtual environment.
 # uv is the documented path (scripts/install.sh:28 tells you to run
 # `uv venv && uv sync`, and uv.lock is committed); pip is the fallback.
-# Leaves an existing .venv alone: it also holds the TCC-scoped LocalAI.app
+# Leaves an existing .venv alone: it also holds the TCC-scoped Tutai.app
 # bundle (scripts/make-scoped-python.sh), which recreating it would delete.
 venv:
 	@if [ -x $(BIN)/python ]; then :; \
@@ -53,20 +53,20 @@ types-update:
 	$(BIN)/python scripts/typecheck.py --update
 
 # ── operations ────────────────────────────────────────────────────────────
-# doctor  : is this machine set up to run LocalAI right now?
+# doctor  : is this machine set up to run Tutai right now?
 # monitor : what has gone wrong in the logs that nobody has looked at?
 # deploy  : restart only the agents your changes affect, then verify
 doctor:
-	$(BIN)/python -m localai.doctor
+	$(BIN)/python -m tutai.doctor
 
 monitor:
-	$(BIN)/python -m localai.logscan --since-last
+	$(BIN)/python -m tutai.logscan --since-last
 
 deploy:
 	scripts/deploy.sh
 
 run:
-	$(BIN)/python -m localai
+	$(BIN)/python -m tutai
 
 # models : fetch the Piper voice this repo owns (derived from your config,
 #          so it can never drift from it) and report the status of the
@@ -79,8 +79,8 @@ app:
 	$(BIN)/pip install py2app
 	$(BIN)/python setup_app.py py2app --dist-dir dist
 	@echo ""
-	@echo "Built: dist/LocalAI.app"
-	@echo "Move it to /Applications, then grant only LocalAI Accessibility permissions."
+	@echo "Built: dist/Tutai.app"
+	@echo "Move it to /Applications, then grant only Tutai Accessibility permissions."
 	@echo "  open dist/"
 
 clean:

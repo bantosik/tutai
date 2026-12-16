@@ -11,7 +11,7 @@ from __future__ import annotations
 import threading
 import time
 
-from localai.runs import RunRegistry
+from tutai.runs import RunRegistry
 
 
 def _settle(reg: RunRegistry, run_id: str, timeout: float = 5.0) -> dict:

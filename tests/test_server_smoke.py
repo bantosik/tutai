@@ -2,7 +2,7 @@
 
 `server.py` is the largest module in the repo and had no tests at all. This
 does not attempt to cover it — it covers the contract the rest of the system
-depends on: the endpoints `pipeline.load_models()` and `localai-doctor` poll,
+depends on: the endpoints `pipeline.load_models()` and `tutai-doctor` poll,
 and the 503 they must get while the server is still warming up.
 
 Deliberately does NOT enter the TestClient as a context manager: that runs
@@ -16,7 +16,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from localai import server
+from tutai import server
 
 
 @pytest.fixture()
@@ -37,7 +37,7 @@ class _FakeModels:
 
 @pytest.fixture()
 def warm(monkeypatch) -> None:
-    from localai.config import load_config
+    from tutai.config import load_config
 
     monkeypatch.setattr(server, "_models", _FakeModels(load_config()))
 
@@ -63,7 +63,7 @@ def test_health_reports_ok_and_loaded_state(client, warm) -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True
-    # localai-doctor and pipeline.load_models() both read these keys.
+    # tutai-doctor and pipeline.load_models() both read these keys.
     assert "loaded" in body and "config" in body
     assert "whisper_model" in body["config"]
 
@@ -86,7 +86,7 @@ def test_unknown_route_is_404(client, warm) -> None:
 
 
 def test_client_health_helper_agrees_with_the_endpoint(client, warm) -> None:
-    """localai.client.health() is what doctor and the menu app call; its
+    """tutai.client.health() is what doctor and the menu app call; its
     expectations must match what the server actually returns."""
     body = client.get("/health").json()
     assert set(body) >= {"ok", "loaded", "config"}
@@ -105,7 +105,7 @@ class _RunModels:
     """Enough of `_Models` for the workflow endpoints."""
 
     def __init__(self, config, items, skill=None) -> None:
-        from localai.config import WorkflowsConfig
+        from tutai.config import WorkflowsConfig
 
         self.config = config
         # Never inherit the developer's own workflows.manual: these tests
@@ -117,7 +117,7 @@ class _RunModels:
             "get": lambda _self, n, vault=None: skill,
             "workflows": lambda _self, vault=None: [],
         })()
-        from localai.runs import RunRegistry
+        from tutai.runs import RunRegistry
         self.runs = RunRegistry()
 
 
@@ -128,7 +128,7 @@ def _offered(**proposals):
 
 @pytest.fixture()
 def run_models(monkeypatch):
-    from localai.config import load_config
+    from tutai.config import load_config
 
     def install(items, skill=None):
         m = _RunModels(load_config(), items, skill)
@@ -143,7 +143,7 @@ def test_a_manual_workflow_may_be_run_past_the_proposal(client, run_models,
     """A classifier gets things wrong in both directions, and when it says
     no the item becomes unreachable. `workflows.manual` names, in advance,
     the workflows a person may start anyway."""
-    from localai.config import WorkflowsConfig
+    from tutai.config import WorkflowsConfig
 
     skill = type("K", (), {"name": "idea-note", "body": "b", "vault": None,
                            "is_workflow": True, "dispatch": {}})()
@@ -202,7 +202,7 @@ def test_the_catalog_reports_each_workflows_current_prompt(client, run_models) -
     22 memos carried a class-note written at an older prompt and every
     one of them read as done.
     """
-    from localai.workflows import prompt_version
+    from tutai.workflows import prompt_version
 
     skill = type("K", (), {"name": "w", "body": "prompt body",
                            "vault": None, "is_workflow": True})()

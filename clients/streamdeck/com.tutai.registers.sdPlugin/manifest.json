@@ -1,0 +1,83 @@
+{
+	"Name": "Tutai Registers",
+	"Version": "0.2.0.0",
+	"Author": "bartlomiejantosik",
+	"Actions": [
+		{
+			"Name": "Register token",
+			"UUID": "com.tutai.registers.token",
+			"Icon": "imgs/actions/token",
+			"Tooltip": "One key of the prompt-register machine: an opcode (APL, MOV, SET…), a ring register r0–r7, %clip / %last, or a control (GO, CANCEL, INPLACE). Lights up while picked into the current composition.",
+			"PropertyInspectorPath": "ui/token.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/keys/normal",
+					"TitleAlignment": "middle"
+				},
+				{
+					"Image": "imgs/keys/active",
+					"TitleAlignment": "middle"
+				}
+			]
+		},
+		{
+			"Name": "Stored prompt",
+			"UUID": "com.tutai.registers.prompt",
+			"Icon": "imgs/actions/prompt",
+			"Tooltip": "A saved prompt (@name from the library or a skill). Idle press starts APL with it as code; while composing it fills the next matching slot.",
+			"PropertyInspectorPath": "ui/prompt.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/keys/normal",
+					"TitleAlignment": "middle"
+				},
+				{
+					"Image": "imgs/keys/active",
+					"TitleAlignment": "middle"
+				}
+			]
+		},
+		{
+			"Name": "Run skill",
+			"UUID": "com.tutai.registers.skill",
+			"Icon": "imgs/actions/skill",
+			"Tooltip": "Uruchamia jeden skill LLM (np. en-flashcard) jednym naciśnięciem — schowek czytany jak w ścieżce głosowej, wynik trafia tam gdzie skill deklaruje (inbox, schowek, notyfikacja). Parametry z ustawień wypełniają {transcript}.",
+			"PropertyInspectorPath": "ui/skill.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/keys/normal",
+					"TitleAlignment": "middle"
+				}
+			]
+		}
+	],
+	"Category": "Tutai Registers",
+	"CategoryIcon": "imgs/plugin/category-icon",
+	"CodePath": "bin/plugin.js",
+	"Description": "Physical buttons for the Tutai prompt-register machine: opcodes, registers, %clip/%last and stored prompts. Shares one live composition with the /registers web console via the local server (127.0.0.1:8765).",
+	"Icon": "imgs/plugin/marketplace",
+	"SDKVersion": 3,
+	"Software": {
+		"MinimumVersion": "7.1"
+	},
+	"OS": [
+		{
+			"Platform": "mac",
+			"MinimumVersion": "12"
+		}
+	],
+	"Nodejs": {
+		"Version": "24",
+		"Debug": "enabled"
+	},
+	"UUID": "com.tutai.registers"
+}

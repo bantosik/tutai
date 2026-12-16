@@ -42,5 +42,5 @@ resources/
 .claude/worktrees/
 .vscode/
 
-# Default LOCALAI_OUTPUT_DIR for shell-class skills (yt-dlp downloads, etc.)
+# Default TUTAI_OUTPUT_DIR for shell-class skills (yt-dlp downloads, etc.)
 output/

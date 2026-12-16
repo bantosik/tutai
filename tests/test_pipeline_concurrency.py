@@ -20,10 +20,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from localai.config import AppConfig
-from localai.pipeline import MAX_CONCURRENT_COMMANDS, Pipeline
-from localai.registers import RegisterFile
-from localai.skills import SkillRegistry
+from tutai.config import AppConfig
+from tutai.pipeline import MAX_CONCURRENT_COMMANDS, Pipeline
+from tutai.registers import RegisterFile
+from tutai.skills import SkillRegistry
 
 SLEEP = 0.3
 
@@ -54,7 +54,7 @@ class _SlowSTT:
 
 def _pipeline(tmp_path: Path, monkeypatch,
               server: str | None) -> tuple[Pipeline, _SlowSTT]:
-    monkeypatch.setattr("localai.pipeline.get_server_url", lambda: server)
+    monkeypatch.setattr("tutai.pipeline.get_server_url", lambda: server)
     empty = tmp_path / "skills"
     empty.mkdir(exist_ok=True)
     pipe = Pipeline(

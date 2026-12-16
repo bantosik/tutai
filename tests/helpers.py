@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from localai.registers import ExecContext
+from tutai.registers import ExecContext
 
 
 # ── register / composer execution fakes ──────────────────────────────────
@@ -76,11 +76,11 @@ class FakeStream:
 def make_listener(**overrides: Any):
     """A WakeListener wired to no-op callbacks.
 
-    Imported lazily: `localai.wake_listener` pulls in sounddevice, so
+    Imported lazily: `tutai.wake_listener` pulls in sounddevice, so
     modules that don't need it shouldn't pay for the import.
     """
-    from localai.config import AudioConfig
-    from localai.wake_listener import WakeListener
+    from tutai.config import AudioConfig
+    from tutai.wake_listener import WakeListener
 
     kwargs: dict[str, Any] = dict(
         audio_config=AudioConfig(),

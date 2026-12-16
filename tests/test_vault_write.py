@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from localai.vault import VaultWriteError, resolve_inside, write_note
+from tutai.vault import VaultWriteError, resolve_inside, write_note
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -50,7 +50,7 @@ def test_commit_contains_only_what_the_run_wrote(tmp_path: Path) -> None:
     subprocess.run(["git", "-C", str(root), "add", "mine.md"], check=True, timeout=30)
 
     res = write_note(vault_root=root, rel_path="class/2026-08-31-ines.md",
-                     content="# Class\n", message="localai/run-1: class-note")
+                     content="# Class\n", message="tutai/run-1: class-note")
     assert res.committed and res.sha
     assert _files_in_head(root) == ["class/2026-08-31-ines.md"]
     # Their staged work is still staged, untouched and uncommitted.
@@ -60,7 +60,7 @@ def test_commit_contains_only_what_the_run_wrote(tmp_path: Path) -> None:
 def test_revert_undoes_the_run_and_nothing_else(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     res = write_note(vault_root=root, rel_path="class/note.md",
-                     content="# Class\n", message="localai/run-1: class-note")
+                     content="# Class\n", message="tutai/run-1: class-note")
     assert res.sha is not None
     subprocess.run(["git", "-C", str(root), "revert", "--no-edit", res.sha],
                    check=True, timeout=30, capture_output=True)

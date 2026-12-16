@@ -48,8 +48,8 @@ from typing import Any
 
 import httpx
 
-from localai.config import load_config
-from localai.llm_remote import NO_THINKING, resolve_llm_backend
+from tutai.config import load_config
+from tutai.llm_remote import NO_THINKING, resolve_llm_backend
 
 LABELS = Path(__file__).parent / "route_eval_labels.json"
 TRANSCRIPTS = Path("~/VoiceMemoTranscripts").expanduser()

@@ -1,4 +1,4 @@
-# LocalAI — operator's guide
+# Tutai — operator's guide
 
 Quick reference for running, restarting, and debugging the menu-bar app +
 its companion server. Aimed at the developer (you), not end users.
@@ -7,14 +7,14 @@ its companion server. Aimed at the developer (you), not end users.
 
 Two long-running processes per user session:
 
-1. **`com.localai.server`** (LaunchAgent) — FastAPI on `127.0.0.1:8765`.
+1. **`com.tutai.server`** (LaunchAgent) — FastAPI on `127.0.0.1:8765`.
    Hosts STT/LLM/TTS/intent endpoints, plus the `/annotate` web UI.
-   Already installed; plist at `~/Library/LaunchAgents/com.localai.server.plist`.
+   Already installed; plist at `~/Library/LaunchAgents/com.tutai.server.plist`.
 
-2. **`com.localai.menubar`** (LaunchAgent) — `python -m localai`. The
+2. **`com.tutai.menubar`** (LaunchAgent) — `python -m tutai`. The
    menu-bar UI + always-on wake-word listener. Installed by
-   `scripts/install.sh`; plist at `~/Library/LaunchAgents/com.localai.menubar.plist`.
-   Talks to the server via `LOCALAI_SERVER=http://127.0.0.1:8765`.
+   `scripts/install.sh`; plist at `~/Library/LaunchAgents/com.tutai.menubar.plist`.
+   Talks to the server via `TUTAI_SERVER=http://127.0.0.1:8765`.
 
 A third process is `omlx serve` on `:5555` (the inference server). Started
 manually or via Homebrew services — not managed by this repo.
@@ -24,10 +24,10 @@ the skill system, and latency budgets per command type, see
 [`docs/pipeline.md`](docs/pipeline.md).
 
 A fourth surface is the **Stream Deck plugin**
-(`clients/streamdeck/`, UUID `com.localai.registers`) — a pure HTTP
+(`clients/streamdeck/`, UUID `com.tutai.registers`) — a pure HTTP
 client of the server's `/registers/state` + `/registers/press`
 endpoints. The register command builder ("composer",
-`src/localai/composer.py`) is global server-side state shared by the
+`src/tutai/composer.py`) is global server-side state shared by the
 deck and the `/registers` web console. See
 [`docs/registers.md`](docs/registers.md) and
 [`clients/streamdeck/README.md`](clients/streamdeck/README.md).
@@ -56,12 +56,12 @@ key = no preset: only the dataclass defaults, which suit no one, so the
 example config always carries a profile. `small` runs gemma for both LLM
 routes, no bge-m3 head, preloads only Whisper (~7GB, 16GB Mac). `large` is
 the big machine: Qwen2.5-32B + gemma, bge-m3 warmed (~27GB, 36GB+).
-`localai-doctor` warns when the profile outgrows the RAM. README >
+`tutai-doctor` warns when the profile outgrows the RAM. README >
 Memory profiles has the table and the fresh-Mac install.
 
-## Server launcher — `run-localai.sh`
+## Server launcher — `run-tutai.sh`
 
-`com.localai.server`'s plist execs [`run-localai.sh`](run-localai.sh)
+`com.tutai.server`'s plist execs [`run-tutai.sh`](run-tutai.sh)
 rather than the server binary directly. The script's only job is to pull
 `ANTHROPIC_API_KEY` out of the macOS Keychain and `exec` the server with
 it in the environment:
@@ -89,15 +89,15 @@ Two things that will bite:
   can lose a race and fail with `Input/output error`; just run it again.
 
 ```bash
-launchctl bootout gui/$(id -u)/com.localai.server
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.localai.server.plist
+launchctl bootout gui/$(id -u)/com.tutai.server
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tutai.server.plist
 ```
 
 Verify with `make doctor`, and confirm the key really comes from the
 Keychain by checking that the loaded job carries no key of its own:
 
 ```bash
-launchctl print gui/$(id -u)/com.localai.server | grep -c ANTHROPIC_API_KEY
+launchctl print gui/$(id -u)/com.tutai.server | grep -c ANTHROPIC_API_KEY
 ```
 
 ## Install / uninstall
@@ -118,15 +118,15 @@ setting them up should follow
 
 ## Restart commands
 
-After a code change to anything inside `src/localai/`:
+After a code change to anything inside `src/tutai/`:
 
 | What changed                         | Restart                                                    |
 |--------------------------------------|------------------------------------------------------------|
 | `app.py`, `wake_listener.py`, `pipeline.py`, `cli_dispatch.py`, `intent_prompts.py`, `datalog.py` | menu bar |
 | `server.py`, `registers_ui.py`, `composer.py`, `inbox.py`, `inbox_ui.py`, `intent_prompts.py`, `workflows.py`, `vault.py`, anything imported by the server | server |
 | `intent_prompts.py`, `registers.py`, `selection.py`, `app_select.py` (used by both) | both                          |
-| `clients/streamdeck/src/*`             | `cd clients/streamdeck && npm run pack && open com.localai.registers.streamDeckPlugin` (reinstalls the deck plugin) |
-| `~/.config/localai/config.yaml`      | both                                                       |
+| `clients/streamdeck/src/*`             | `cd clients/streamdeck && npm run pack && open com.tutai.registers.streamDeckPlugin` (reinstalls the deck plugin) |
+| `~/.config/tutai/config.yaml`      | both                                                       |
 
 This table is encoded in `scripts/which_agents.py`, which is the source of
 truth — `scripts/deploy.sh` and the Claude Code PostToolUse hook both read it,
@@ -139,15 +139,15 @@ scripts/deploy.sh          # restart only what your changes affect, then verify
 Manual equivalents:
 
 ```bash
-# Menu bar (com.localai.menubar)
-launchctl kickstart -k gui/$(id -u)/com.localai.menubar
+# Menu bar (com.tutai.menubar)
+launchctl kickstart -k gui/$(id -u)/com.tutai.menubar
 
-# Server (com.localai.server)
-launchctl kickstart -k gui/$(id -u)/com.localai.server
+# Server (com.tutai.server)
+launchctl kickstart -k gui/$(id -u)/com.tutai.server
 
 # Both at once
-launchctl kickstart -k gui/$(id -u)/com.localai.server && \
-launchctl kickstart -k gui/$(id -u)/com.localai.menubar
+launchctl kickstart -k gui/$(id -u)/com.tutai.server && \
+launchctl kickstart -k gui/$(id -u)/com.tutai.menubar
 ```
 
 ## Development workflow (run interactively)
@@ -157,14 +157,14 @@ agent every time you `pkill` it. Bootout the agent first, then run
 manually:
 
 ```bash
-launchctl bootout gui/$(id -u)/com.localai.menubar    # stop launchd-managed instance
-.venv/bin/python -m localai                            # run in foreground
+launchctl bootout gui/$(id -u)/com.tutai.menubar    # stop launchd-managed instance
+.venv/bin/python -m tutai                            # run in foreground
 # … iterate … ctrl+C when done …
 scripts/install.sh                                     # restore launchd-managed
 ```
 
-Single-instance lock at `~/.local/share/localai/app.lock` prevents two
-instances running at once. Manual `python -m localai` while the agent is
+Single-instance lock at `~/.local/share/tutai/app.lock` prevents two
+instances running at once. Manual `python -m tutai` while the agent is
 loaded fails fast with a clear message.
 
 ## Checks and operations
@@ -175,9 +175,9 @@ Four entry points, in the order you reach for them:
 |---------|------|------|
 | `make check` | constantly, while developing (~1s) | ruff + tests, minus the `slow` marker. Also fires from the Claude Code Stop hook. |
 | `make ci` | end of a work session | The full gate. **This is exactly what `.github/workflows/ci.yml` runs** — the workflow only checks out, installs, and calls `scripts/ci.sh`. |
-| `make doctor` | after install, or when the app misbehaves | Is this machine set up to run LocalAI *right now*: bundle linkage + freshness + signing identity, both agents running and not crash-looping, server reachable, model paths present, config parses, log sizes — plus, when `llm_backend: remote`, that **oMLX** is listening and holds the models `llm_remote_model`/`llm_intent_fast_model` name. oMLX is verified, never provisioned (it is a separate Homebrew service with its own 45GB model store), and probed **without credentials**: an unauthenticated 401 already proves it is up, so doctor never reads `~/.omlx/settings.json`'s `auth` block. Exits non-zero on any failure; `scripts/install.sh` runs it automatically. Add `--full` to probe the microphone. |
+| `make doctor` | after install, or when the app misbehaves | Is this machine set up to run Tutai *right now*: bundle linkage + freshness + signing identity, both agents running and not crash-looping, server reachable, model paths present, config parses, log sizes — plus, when `llm_backend: remote`, that **oMLX** is listening and holds the models `llm_remote_model`/`llm_intent_fast_model` name. oMLX is verified, never provisioned (it is a separate Homebrew service with its own 45GB model store), and probed **without credentials**: an unauthenticated 401 already proves it is up, so doctor never reads `~/.omlx/settings.json`'s `auth` block. Exits non-zero on any failure; `scripts/install.sh` runs it automatically. Add `--full` to probe the microphone. |
 | `make types` | when touching typed code | pyright in `standard` mode, gated on a **ratchet**: `typing-baseline.json` records the per-file error count this repo tolerates, and `scripts/typecheck.py` fails only when a count *grows*. New code must be clean; existing debt can only shrink. After fixing something, `make types-update` re-records it. Included in `make ci`. |
-| `make monitor` | from time to time | `localai-logscan --since-last` — normalises log lines into shapes, subtracts a documented allowlist of benign patterns, and reports what is left: tracebacks, crash loops, and anything unexpected. Only shows what is new since the previous run. Now also scans `~/Library/Logs/vmpipeline.log`; a JSON line carrying an `event` is shaped by `stage level event`, so one broken recording retried three times is one finding with a count rather than three unrelated ones. |
+| `make monitor` | from time to time | `tutai-logscan --since-last` — normalises log lines into shapes, subtracts a documented allowlist of benign patterns, and reports what is left: tracebacks, crash loops, and anything unexpected. Only shows what is new since the previous run. Now also scans `~/Library/Logs/vmpipeline.log`; a JSON line carrying an `event` is shaped by `stage level event`, so one broken recording retried three times is one finding with a count rather than three unrelated ones. |
 
 **Running CI locally**: `scripts/ci.sh` *is* CI, so `make ci` answers the
 question exactly. `act` cannot run the workflow — it executes jobs in Docker
@@ -187,7 +187,7 @@ Linux containers and there is no macOS image, while this suite needs macOS
 **Typing**: ~94% of functions already carry return annotations, so pyright at
 `standard` mode was cheap to adopt — it found three latent `NameError` bugs
 (a name bound only on one branch, then used on another; the same shape as the
-`localai-ocr --copy` crash fixed in `fc61bfd`) and one `Protocol` that omitted
+`tutai-ocr --copy` crash fixed in `fc61bfd`) and one `Protocol` that omitted
 a method its callers use. The ~30 remaining errors are friction with untyped
 third-party libraries (llama-cpp's overloaded returns, mlx-whisper's loose
 dict, silero's `SparseTensor`) and are recorded in the baseline rather than
@@ -251,7 +251,7 @@ regression to whole-command locking fails the first.
 
 ## Push buttons — capture without the wake word
 
-[`buttons.py`](src/localai/buttons.py): a Quartz event tap in the menu
+[`buttons.py`](src/tutai/buttons.py): a Quartz event tap in the menu
 app maps two mouse buttons (or F13–F20, for mouse software that can
 only send keys) onto `WakeListener.request_capture`:
 
@@ -300,20 +300,20 @@ side button is *also* Back/Forward in whatever app is under the cursor.
 
 | File                              | What's there |
 |-----------------------------------|--------------|
-| `/tmp/localai-app.log`            | menu-bar app stdout+stderr (wake events, icon state, timing, tracebacks) |
-| `/tmp/localai-server.err.log`     | server stderr (timing, intent classifications, dispatch results) |
-| `/tmp/localai-server.out.log`     | server stdout (uvicorn access logs) |
-| `/tmp/localai-dispatch.log`       | per-action dispatcher trace (osascript calls, results) |
+| `/tmp/tutai-app.log`            | menu-bar app stdout+stderr (wake events, icon state, timing, tracebacks) |
+| `/tmp/tutai-server.err.log`     | server stderr (timing, intent classifications, dispatch results) |
+| `/tmp/tutai-server.out.log`     | server stdout (uvicorn access logs) |
+| `/tmp/tutai-dispatch.log`       | per-action dispatcher trace (osascript calls, results) |
 | `~/.omlx/logs/server.log`         | oMLX server log |
-| `~/Library/Logs/vmpipeline.log`   | voice-memo pipeline (`projects/vmfetch`), one JSON object per line, every line tagged with its stage. Scanned by `localai-logscan` and surfaced in `/status`. |
+| `~/Library/Logs/vmpipeline.log`   | voice-memo pipeline (`projects/vmfetch`), one JSON object per line, every line tagged with its stage. Scanned by `tutai-logscan` and surfaced in `/status`. |
 
 ```bash
-tail -f /tmp/localai-app.log /tmp/localai-server.err.log
+tail -f /tmp/tutai-app.log /tmp/tutai-server.err.log
 ```
 
 ## Data dir
 
-`~/.local/share/localai/data/` (when `data_logging.enabled: true`):
+`~/.local/share/tutai/data/` (when `data_logging.enabled: true`):
 
 - `events.jsonl` — append-only pipeline events, joined by `uid`
 - `annotations.jsonl` — user-supplied ground truth from the `/annotate` UI
@@ -332,7 +332,7 @@ Menu bar → **Open Annotator**, or `http://127.0.0.1:8765/annotate`.
 ## Status — `/status`
 
 One answer to *what is running, what is queued, what failed, what needs
-me*, assembled by [`status.py`](src/localai/status.py) from three sources
+me*, assembled by [`status.py`](src/tutai/status.py) from three sources
 that nothing joined before:
 
 | Source | Answers |
@@ -378,7 +378,7 @@ stop the registry from lying:
   cannot claim history a directory does not have. This is what decides
   whether a write needs a human gate or only an undo affordance.
 - **The description belongs to the vault.** `describe()` prefers
-  `<vault>/.localai/vault.md` over the config field, so what-belongs-here
+  `<vault>/.tutai/vault.md` over the config field, so what-belongs-here
   travels with the vault and stays in step with the conventions it
   actually follows. The config field is the fallback for a vault that has
   not written one — and once a vault has, drop it from config rather than
@@ -397,7 +397,7 @@ frontmatter is the classifier-facing text, the body is for whoever writes
 in the vault. Without the split, note-naming conventions end up in the
 routing prompt. A file with no frontmatter falls back to its whole text,
 and broken frontmatter falls back to the body rather than taking routing
-down. `~/tangovault/.localai/vault.md` is the worked example.
+down. `~/tangovault/.tutai/vault.md` is the worked example.
 
 An undescribed vault returns an empty description, which a router must
 treat as "cannot route here" rather than "routes anything". An empty
@@ -412,7 +412,7 @@ notes. Bare labels are not a classification prompt.
 ## Outboxes
 
 Labelled folders a skill or workflow drops a finished file into, for
-something outside LocalAI to collect ([`outbox.py`](src/localai/outbox.py)).
+something outside Tutai to collect ([`outbox.py`](src/tutai/outbox.py)).
 The inbox is where a result waits for you; an outbox is where it leaves.
 
 ```yaml
@@ -425,7 +425,7 @@ outboxes:                           output: outbox        # or clipboard+outbox
 Also declare `outbox.write` under `permissions`. `filename` takes `{date}`,
 `{id}` (a timestamp) and `{slug}` (the content's title, or the skill's name
 when it has none); the default is `{id}-{slug}.md`. A name ending in
-`.pdf` renders the content as Markdown onto A4 ([`pdf.py`](src/localai/pdf.py):
+`.pdf` renders the content as Markdown onto A4 ([`pdf.py`](src/tutai/pdf.py):
 Core Text, no external tools); any other extension saves the text as is.
 
 - **A skill names a label, never a path**, so it can move between machines.
@@ -438,26 +438,26 @@ Core Text, no external tools); any other extension saves the text as is.
 - A workflow has one destination: `outbox` cannot be combined with `vault`
   or `inbox` there. Its stage record says `outbox:<label>/<file>`. A
   *global* workflow may use an outbox, since it needs no vault.
-- `kind: shell` / `python` skills get the folder as `$LOCALAI_OUTBOX` when
+- `kind: shell` / `python` skills get the folder as `$TUTAI_OUTBOX` when
   they set `dispatch.outbox`, for files they write themselves. With
   `output: outbox` the harness saves their stdout instead.
 
 Both agents read `outboxes:` at startup, so restart both after editing it.
 
-## Workflows — `localai-workflow`
+## Workflows — `tutai-workflow`
 
 ```bash
-localai-workflow triage              # route library memos to a vault
-localai-workflow class-note          # run the tango vault's class-note
-localai-workflow class-note --dry-run --limit 5
+tutai-workflow triage              # route library memos to a vault
+tutai-workflow class-note          # run the tango vault's class-note
+tutai-workflow class-note --dry-run --limit 5
 ```
 
 **A workflow is a skill that lives in the vault it acts on** —
-`<vault>/.localai/skills/<name>/SKILL.md` with `dispatch.workflow: true`.
-LocalAI supplies the queue, the grouping, the LLM call and the git
+`<vault>/.tutai/skills/<name>/SKILL.md` with `dispatch.workflow: true`.
+Tutai supplies the queue, the grouping, the LLM call and the git
 discipline; the vault supplies what to write and where. That split is what
 keeps a vault self-contained: clone it and its operations come with it.
-LocalAI never reimplements `bin/acquire.py`; it invokes it.
+Tutai never reimplements `bin/acquire.py`; it invokes it.
 
 Vault skills live in their own table keyed by `(vault, name)`. Two vaults
 may both define `class-note` — they are different operations and neither
@@ -521,7 +521,7 @@ than writing a note it just judged bad.
 
 ### Proposals — what could be run, annotated on the item
 
-`localai-workflow propose` asks **every** proposable workflow about
+`tutai-workflow propose` asks **every** proposable workflow about
 **every** item it could apply to, and records the answer — `yes` and `no`
 both — as `item["proposals"][<workflow>]`.
 
@@ -574,7 +574,7 @@ output: vault | inbox | outbox
 
 `vault: none` is what makes the majority of a corpus reachable at all —
 most items route nowhere, and before this nothing could touch them. A
-workflow with no owning vault is **global** (`~/.localai/skills/`), and it
+workflow with no owning vault is **global** (`~/.tutai/skills/`), and it
 cannot write notes: with no vault there is nowhere to put one, so it must
 declare `output: outbox` (see *Outboxes*) or `output: inbox`, where its
 result is a *proposal*, landing in `triage` with `source: agent` and
@@ -616,7 +616,7 @@ what the workflow declares it operates on: clicking one memo from a tango
 class produces the note for the class, not a note about five minutes of
 it.
 
-**Nothing is durable, deliberately** ([`runs.py`](src/localai/runs.py)).
+**Nothing is durable, deliberately** ([`runs.py`](src/tutai/runs.py)).
 The registry lives in the server process and dies with it. That is not a
 gap waiting for a lease — it is what removes the need for one. The
 durable record of a run is the item's `stages` entry, written when the
@@ -779,7 +779,7 @@ is simply not proposable, and it waits for the next fire rather than
 blocking anything.
 
 **A quiet pass writes nothing and costs 0.33s** — no network, no log
-line. That is the contract `localai-ingest` already held, and it is what
+line. That is the contract `tutai-ingest` already held, and it is what
 makes the log worth reading: anything in there happened. Three things
 were in the way of it, and all three are the same mistake in different
 places — routine output that only looks harmless until it repeats 96
@@ -804,7 +804,7 @@ times a day:
 
 **The store gained a second writer process here.** `inbox.py` used to
 document itself as single-writer — the server alone touching the file —
-and `localai-workflow` had already quietly made that false; scheduling
+and `tutai-workflow` had already quietly made that false; scheduling
 it turns an occasional hand-run into a writer firing alongside the
 server every fifteen minutes. Appends now take an exclusive `flock` and
 reads a shared one. Said plainly: **no failure was observed without it.**
@@ -878,7 +878,7 @@ That is the truthful record rather than a convenient one.
 
 ### Writing into a vault
 
-[`vault.py`](src/localai/vault.py). The rule is narrower than "refuse on a
+[`vault.py`](src/tutai/vault.py). The rule is narrower than "refuse on a
 dirty tree", which is both too strict and beside the point — an Obsidian
 vault has a person editing in it. What actually goes wrong is sweeping
 someone's uncommitted work into a commit attributed to a run, so that
@@ -894,19 +894,19 @@ reverting the run reverts them too. So:
   undo — which is what makes such a write a pivot needing a gate rather
   than a veto window. Deciding is the caller's job.
 
-## Ingest — `localai-ingest`
+## Ingest — `tutai-ingest`
 
 Takes finished voice-memo transcripts from `~/VoiceMemoTranscripts` into
-the inbox `library` lane. [`ingest.py`](src/localai/ingest.py) is
+the inbox `library` lane. [`ingest.py`](src/tutai/ingest.py) is
 deliberately the same shape as the two upstream stages it follows:
 `flock` on its own ledger (an overlapping fire is a no-op), ledger entry
 only after the POST lands, filename order rather than mtime, and a
 backlog cap that logs what it deferred instead of truncating silently.
 
 ```bash
-localai-ingest                    # one pass over whatever is new
-localai-ingest --dry-run          # say what it would do, touch nothing
-localai-ingest --max-files 200    # backfill; the default cap is 50
+tutai-ingest                    # one pass over whatever is new
+tutai-ingest --dry-run          # say what it would do, touch nothing
+tutai-ingest --max-files 200    # backfill; the default cap is 50
 ```
 
 Reconciliation by scan, not a watcher — the scan treats "already
@@ -939,7 +939,7 @@ Durable output for background skills (`output: inbox` — currently
 `en-flashcard`, `explain-snippet`, `fact-check`, `save-quote`,
 `save-place`): copy a snippet while reading, say the command, keep
 reading; results wait here. Backed by
-`~/.local/share/localai/data/inbox.jsonl` (append-only journal, server
+`~/.local/share/tutai/data/inbox.jsonl` (append-only journal, server
 is the only writer — menu app POSTs `/inbox/add`).
 
 **Lanes, and why there are two fields.** An item carries a `lane` (where
@@ -989,17 +989,17 @@ happened, so writing one would record an event that did not occur.
 
 ## Troubleshooting
 
-**"LocalAI is already running"** when running manually — the launchd-managed
+**"Tutai is already running"** when running manually — the launchd-managed
 instance owns the lock. Either kickstart that one or `launchctl bootout`
 first (see Development workflow).
 
 **Menu bar icon doesn't appear** — macOS hides status items when the bar is
 crowded. Cmd+drag any icon to expose hidden ones, or install Ice/Hidden Bar.
-The icon IS being created (check `[icon]` lines in `/tmp/localai-app.log`).
+The icon IS being created (check `[icon]` lines in `/tmp/tutai-app.log`).
 
 **Wake word never fires** — check `[wake]` score lines in the log. If max
 scores cluster below `wake.threshold`, lower it in
-`~/.config/localai/config.yaml`. If there are no score lines at all, the
+`~/.config/tutai/config.yaml`. If there are no score lines at all, the
 mic isn't producing audio (System Settings → Sound → Input).
 
 **`heard_voice=False` despite speaking** — Silero VAD silently fails on
@@ -1009,11 +1009,11 @@ to diagnose.
 
 **Wake word dead / `{selection}` falls back to clipboard after changing
 the agents' binary** — TCC permissions are per code identity. Both
-agents run `.venv/LocalAI.app` (built by `scripts/make-scoped-python.sh`
+agents run `.venv/Tutai.app` (built by `scripts/make-scoped-python.sh`
 from `install.sh`): a minimal bundle around the framework interpreter's
-final image, re-signed as `com.localai.agent`, with an Info.plist
+final image, re-signed as `com.tutai.agent`, with an Info.plist
 carrying `NSMicrophoneUsageDescription`. Privacy & Security should show
-a single **LocalAI** entry under Microphone (prompted automatically on
+a single **Tutai** entry under Microphone (prompted automatically on
 first mic use) and under Accessibility (register it via menu bar →
 **Enable Selection Access…**, then flip the toggle and kickstart both
 agents). Don't try adding `.venv/bin/python` by hand: the picker can't
@@ -1029,5 +1029,5 @@ wake word at all; no Accessibility = selection degrades to clipboard.
 ready, status sticks at "server unreachable". Easy fix:
 
 ```bash
-launchctl kickstart -k gui/$(id -u)/com.localai.menubar
+launchctl kickstart -k gui/$(id -u)/com.tutai.menubar
 ```

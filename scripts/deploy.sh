@@ -5,10 +5,10 @@
 # scripts/which_agents.py so this script and the Claude Code hook agree.
 #
 #   scripts/deploy.sh                      # decide from `git status`
-#   scripts/deploy.sh src/localai/app.py   # decide from explicit paths
+#   scripts/deploy.sh src/tutai/app.py   # decide from explicit paths
 #   scripts/deploy.sh --all                # restart both, unconditionally
 #
-# Always finishes with localai-doctor: a kickstart that silently crash-loops
+# Always finishes with tutai-doctor: a kickstart that silently crash-loops
 # is the failure mode this whole exercise exists to prevent.
 
 set -euo pipefail
@@ -35,14 +35,14 @@ fi
 for agent in $AGENTS; do
     case "$agent" in
         menubar|server)
-            label="com.localai.$agent"
+            label="com.tutai.$agent"
             echo "→ restarting $label"
             launchctl kickstart -k "gui/${UID_NUM}/${label}"
             ;;
         streamdeck)
             echo "! Stream Deck plugin changed — this one is manual:"
             echo "    cd clients/streamdeck && npm run pack && \\"
-            echo "      open com.localai.registers.streamDeckPlugin"
+            echo "      open com.tutai.registers.streamDeckPlugin"
             ;;
     esac
 done
@@ -53,4 +53,4 @@ sleep 3
 
 echo
 echo "── verifying ────────────────────────────────────────────────────────"
-exec "$PY" -m localai.doctor
+exec "$PY" -m tutai.doctor

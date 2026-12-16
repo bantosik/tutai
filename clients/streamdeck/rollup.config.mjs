@@ -6,7 +6,7 @@ import path from "node:path";
 import url from "node:url";
 
 const isWatching = !!process.env.ROLLUP_WATCH;
-const sdPlugin = "com.localai.registers.sdPlugin";
+const sdPlugin = "com.tutai.registers.sdPlugin";
 
 /**
  * @type {import('rollup').RollupOptions}

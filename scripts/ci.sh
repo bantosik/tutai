@@ -39,7 +39,7 @@ step "pyright (type ratchet)"
 $PY "$PROJECT_ROOT/scripts/typecheck.py" || fail=1
 
 step "interpreter bundle linkage"
-# The TCC-scoped bundle (.venv/LocalAI.app) hard-links a specific Homebrew
+# The TCC-scoped bundle (.venv/Tutai.app) hard-links a specific Homebrew
 # Cellar path. A `brew upgrade python` that is never followed by
 # scripts/install.sh leaves it pointing at a deleted path — both LaunchAgents
 # then crash-loop at ThrottleInterval with nothing reporting it. This asserts
@@ -47,7 +47,7 @@ step "interpreter bundle linkage"
 #
 # Absent on a fresh CI checkout (the bundle is built by install.sh, not by
 # pip), so a missing bundle is a skip, not a failure.
-EXE="$PROJECT_ROOT/.venv/LocalAI.app/Contents/MacOS/LocalAI"
+EXE="$PROJECT_ROOT/.venv/Tutai.app/Contents/MacOS/Tutai"
 if [ ! -x "$EXE" ]; then
     echo "− skipped: no bundle at $EXE (built by scripts/install.sh)"
 elif ! command -v otool >/dev/null 2>&1; then

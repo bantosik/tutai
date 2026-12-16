@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import pytest
 
-from localai.registers import (
+from tutai.registers import (
     RegisterError,
     RegisterOp,
     parse_asm,

@@ -1,10 +1,10 @@
 {
-    "name": "com.localai.registers",
+    "name": "com.tutai.registers",
     "private": true,
     "scripts": {
         "build": "rollup -c",
-        "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.localai.registers\"",
-        "pack": "npm run build && streamdeck pack com.localai.registers.sdPlugin -f"
+        "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.tutai.registers\"",
+        "pack": "npm run build && streamdeck pack com.tutai.registers.sdPlugin -f"
     },
     "type": "module",
     "devDependencies": {

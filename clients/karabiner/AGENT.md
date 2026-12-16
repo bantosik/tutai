@@ -1,7 +1,7 @@
 # Setting up the Karabiner shortcuts (for a coding agent)
 
-Goal: the rules in `localai.json` active in this Mac's Karabiner-Elements and
-reaching a running LocalAI. Run everything from the repo root.
+Goal: the rules in `tutai.json` active in this Mac's Karabiner-Elements and
+reaching a running Tutai. Run everything from the repo root.
 
 ## 1. Check what is there
 
@@ -16,7 +16,7 @@ curl -s http://127.0.0.1:8765/health
 - No `karabiner.json`: the user must open Karabiner-Elements once and approve
   what it asks for (driver extension, Input Monitoring, background items).
   You cannot grant these. Wait for the user.
-- No answer on `/health`: LocalAI is not installed or not running. Do
+- No answer on `/health`: Tutai is not installed or not running. Do
   "Quick start" in `README.md`, then `scripts/install.sh`, first.
 
 ## 2. Ask the user only what you cannot detect
@@ -36,22 +36,22 @@ clients/karabiner/install.py            # plus the flags from step 2
 ```
 
 Do not edit `karabiner.json` by hand, and do not copy it from another Mac: it
-holds that Mac's devices and paths. To change a rule, edit `localai.json` and
+holds that Mac's devices and paths. To change a rule, edit `tutai.json` and
 run `install.py` again.
 
 ## 4. Verify
 
 ```bash
 tail -3 /var/log/karabiner/core_service.log       # "core_configuration is updated"
-grep '\[buttons\]' /tmp/localai-app.log | tail -1  # "installed (swallowing)"
+grep '\[buttons\]' /tmp/tutai-app.log | tail -1  # "installed (swallowing)"
 ls ~/prompts/                                      # review.md plan.md debug.md
-clients/karabiner/hud.js 3 "LocalAI" "Panel test"  # panel, top right
+clients/karabiner/hud.js 3 "Tutai" "Panel test"  # panel, top right
 make doctor
 ```
 
-`installed (listen-only)` or `event tap refused` means LocalAI lacks
+`installed (listen-only)` or `event tap refused` means Tutai lacks
 Accessibility: menu bar icon → Enable Selection Access…, the user flips the
-toggle, then `launchctl kickstart -k gui/$(id -u)/com.localai.menubar`.
+toggle, then `launchctl kickstart -k gui/$(id -u)/com.tutai.menubar`.
 
 To test a skill without keys, put text on the clipboard and run
 `clients/karabiner/run-skill.sh fix-grammar Test`. This replaces the user's

@@ -9,7 +9,7 @@ import streamDeck, {
 } from "@elgato/streamdeck";
 import type { JsonValue } from "@elgato/utils";
 
-import { listSkills, runSkill } from "../localai";
+import { listSkills, runSkill } from "../tutai";
 import { wrapTitle } from "../titles";
 
 type SkillSettings = { skill?: string; transcript?: string };
@@ -23,7 +23,7 @@ type SkillSettings = { skill?: string; transcript?: string };
  * Stateless by design: no poller subscription, the key just shows the
  * configured skill name and ok/alert feedback per press.
  */
-@action({ UUID: "com.localai.registers.skill" })
+@action({ UUID: "com.tutai.registers.skill" })
 export class SkillKey extends SingletonAction<SkillSettings> {
 	override async onWillAppear(ev: WillAppearEvent<SkillSettings>): Promise<void> {
 		if (!ev.action.isKey()) return;

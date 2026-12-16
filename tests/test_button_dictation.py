@@ -9,11 +9,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import localai.pipeline as pipeline_mod
-from localai.config import AppConfig
-from localai.pipeline import Pipeline
-from localai.registers import RegisterFile
-from localai.skills import SkillRegistry
+import tutai.pipeline as pipeline_mod
+from tutai.config import AppConfig
+from tutai.pipeline import Pipeline
+from tutai.registers import RegisterFile
+from tutai.skills import SkillRegistry
 
 BUILTIN = Path(pipeline_mod.__file__).parent / "skills_builtin"
 SAID = "Dyktuję to do pola tekstowego"
@@ -33,7 +33,7 @@ class _STT:
 def run(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline_mod, "get_server_url", lambda: "http://127.0.0.1:8765")
     monkeypatch.setattr(pipeline_mod, "_play_sound_async", lambda *a, **k: None)
-    monkeypatch.setattr("localai.cli_dispatch._notify", lambda *a, **k: None)
+    monkeypatch.setattr("tutai.cli_dispatch._notify", lambda *a, **k: None)
     empty = tmp_path / "user"
     empty.mkdir()
     pipe = Pipeline(

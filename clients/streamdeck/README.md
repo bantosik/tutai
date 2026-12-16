@@ -1,7 +1,7 @@
-# LocalAI Registers — Stream Deck plugin
+# Tutai Registers — Stream Deck plugin
 
 Physical buttons for the prompt-register machine (`docs/registers.md`).
-The plugin is a pure HTTP client of the LocalAI server
+The plugin is a pure HTTP client of the Tutai server
 (`127.0.0.1:8765`): every key press is one `POST /registers/press`
 token, and a shared 1 Hz poll of `GET /registers/state` keeps titles
 live. The **composer** (command builder) lives in the server, so a
@@ -13,12 +13,12 @@ console and can be finished there — and vice versa.
 ```bash
 cd clients/streamdeck
 npm install            # once
-npm run pack           # build + package → com.localai.registers.streamDeckPlugin
-open com.localai.registers.streamDeckPlugin   # Stream Deck app installs/updates it
+npm run pack           # build + package → com.tutai.registers.streamDeckPlugin
+open com.tutai.registers.streamDeckPlugin   # Stream Deck app installs/updates it
 ```
 
-The LocalAI server must be running (it usually is — LaunchAgent
-`com.localai.server`). Keys show `?` when it isn't.
+The Tutai server must be running (it usually is — LaunchAgent
+`com.tutai.server`). Keys show `?` when it isn't.
 
 ## Actions
 
@@ -60,10 +60,10 @@ the deck, finish in the web console — the composition is shared.
 ## Development
 
 ```bash
-streamdeck link com.localai.registers.sdPlugin   # symlink into the Stream Deck app
+streamdeck link com.tutai.registers.sdPlugin   # symlink into the Stream Deck app
 npm run watch                                    # rebuild + restart plugin on change
-streamdeck validate com.localai.registers.sdPlugin
+streamdeck validate com.tutai.registers.sdPlugin
 ```
 
-Logs: `com.localai.registers.sdPlugin/logs/` (plugin), plus
-`[registers] press …` lines in `/tmp/localai-server.err.log` (server).
+Logs: `com.tutai.registers.sdPlugin/logs/` (plugin), plus
+`[registers] press …` lines in `/tmp/tutai-server.err.log` (server).

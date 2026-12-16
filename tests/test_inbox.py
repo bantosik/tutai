@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from localai.inbox import VALID_LANES, InboxStore
+from tutai.inbox import VALID_LANES, InboxStore
 
 
 def _store(tmp_path: Path) -> InboxStore:
@@ -395,7 +395,7 @@ def test_a_stage_output_survives_to_be_reused(tmp_path: Path) -> None:
 
 _WRITER = """
 import sys
-from localai.inbox import InboxStore
+from tutai.inbox import InboxStore
 store = InboxStore(sys.argv[1])
 for i in range(30):
     store.add(skill="w" + sys.argv[2], transcript="x" * 9000, snippet="",
@@ -405,7 +405,7 @@ for i in range(30):
 
 @pytest.mark.slow
 def test_three_processes_share_one_journal(tmp_path):
-    """The store stopped having a single writer when `localai-workflow`
+    """The store stopped having a single writer when `tutai-workflow`
     started opening it directly, and scheduling that CLI turned an
     occasional hand-run into a writer firing alongside the server every
     fifteen minutes.

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from localai.status import (
+from tutai.status import (
     parse_agent,
     parse_failures,
     parse_log,
@@ -157,7 +157,7 @@ class _StubInbox:
 
 def test_snapshot_counts_lanes_and_unread(monkeypatch) -> None:
     monkeypatch.setattr(
-        "localai.status.pipeline_status",
+        "tutai.status.pipeline_status",
         lambda *a, **k: {"installed": False, "last_exit": None, "dead_letter": []},
     )
     got = snapshot(_StubInbox([
@@ -172,7 +172,7 @@ def test_snapshot_counts_lanes_and_unread(monkeypatch) -> None:
 def test_needs_attention_is_triage_or_failure(monkeypatch) -> None:
     def stub(dead=(), last_exit=0):
         monkeypatch.setattr(
-            "localai.status.pipeline_status",
+            "tutai.status.pipeline_status",
             lambda *a, **k: {"installed": True, "last_exit": last_exit,
                              "dead_letter": list(dead)},
         )
@@ -195,7 +195,7 @@ def test_snapshot_survives_a_broken_inbox(monkeypatch) -> None:
     # A status page that 500s because one of its three sources is sick is
     # worse than one that reports the other two.
     monkeypatch.setattr(
-        "localai.status.pipeline_status",
+        "tutai.status.pipeline_status",
         lambda *a, **k: {"installed": False, "last_exit": None, "dead_letter": []},
     )
 
@@ -211,7 +211,7 @@ def test_stage_coverage_is_counted_per_stage_and_status(monkeypatch) -> None:
     # item a workflow consumed stays in `library`, because it is still
     # durable content.
     monkeypatch.setattr(
-        "localai.status.pipeline_status",
+        "tutai.status.pipeline_status",
         lambda *a, **k: {"installed": False, "last_exit": None, "dead_letter": []},
     )
     got = snapshot(_StubInbox([
@@ -230,7 +230,7 @@ def test_a_refused_stage_needs_attention(monkeypatch) -> None:
     # A prompt that refused its own output is something only this would
     # ever mention.
     monkeypatch.setattr(
-        "localai.status.pipeline_status",
+        "tutai.status.pipeline_status",
         lambda *a, **k: {"installed": False, "last_exit": None, "dead_letter": []},
     )
     ok = _StubInbox([{"lane": "library", "read": True,
@@ -245,7 +245,7 @@ def test_offers_count_only_what_is_still_waiting(monkeypatch) -> None:
     # An offer already taken is history, not work. Counting it would make
     # the number grow as you got through the queue.
     monkeypatch.setattr(
-        "localai.status.pipeline_status",
+        "tutai.status.pipeline_status",
         lambda *a, **k: {"installed": False, "last_exit": None, "dead_letter": []},
     )
     got = snapshot(_StubInbox([

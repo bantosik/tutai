@@ -1,5 +1,5 @@
 """Side-by-side comparison: Claude Haiku 4.5 vs local Qwen 32B on real
-LocalAI skill prompts.
+Tutai skill prompts.
 
 Goal: decide whether Haiku is a viable cloud backend for user-facing
 skills (translate, rephrase, summarize, fix-grammar, explain-error, ask,
@@ -39,15 +39,15 @@ from typing import Any, Callable
 
 import httpx
 
-from localai.config import load_config
-from localai.llm_remote import resolve_llm_backend
+from tutai.config import load_config
+from tutai.llm_remote import resolve_llm_backend
 
 
 HAIKU_MODEL_DEFAULT = "claude-haiku-4-5"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
 
-# Real skill prompt bodies, lifted from src/localai/skills_builtin/*.md and
+# Real skill prompt bodies, lifted from src/tutai/skills_builtin/*.md and
 # rendered with concrete inputs (so the models see exactly what dispatch
 # would feed them). We keep these inline rather than re-reading the markdown
 # files so a skill edit doesn't silently change the bench baseline.

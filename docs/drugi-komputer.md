@@ -1,8 +1,8 @@
-# LocalAI na drugim komputerze
+# Tutai na drugim komputerze
 
 Wymagany jest Mac z procesorem Apple Silicon i co najmniej 16 GB RAM.
 Jeśli zadanie ma wykonać agent (np. Claude Code), otwórz go w folderze repo i
-napisz: „Zainstaluj LocalAI według `docs/drugi-komputer.md`, a skróty według
+napisz: „Zainstaluj Tutai według `docs/drugi-komputer.md`, a skróty według
 `clients/karabiner/AGENT.md`”. Uprawnienia i hasła i tak podajesz Ty.
 
 ## 1. Przenieś repo
@@ -12,31 +12,31 @@ Wybierz jeden sposób.
 **Przez GitHuba** (repo prywatne). Na obecnym komputerze:
 
 ```bash
-gh repo create localai --private --source=. --remote=origin --push
+gh repo create tutai --private --source=. --remote=origin --push
 ```
 
 Na drugim:
 
 ```bash
-gh repo clone localai ~/projects/localai
+gh repo clone tutai ~/projects/tutai
 ```
 
 **Jednym plikiem** (AirDrop, pendrive). Na obecnym komputerze:
 
 ```bash
-git bundle create ~/Desktop/localai.bundle main
+git bundle create ~/Desktop/tutai.bundle main
 ```
 
 Na drugim:
 
 ```bash
-git clone -b main ~/Downloads/localai.bundle ~/projects/localai
+git clone -b main ~/Downloads/tutai.bundle ~/projects/tutai
 ```
 
 Nie kopiuj całego folderu: `.venv` ma w sobie ścieżki z pierwszego komputera.
 Ścieżka do repo nie może zawierać spacji.
 
-## 2. Zainstaluj LocalAI
+## 2. Zainstaluj Tutai
 
 Wykonaj kroki 0–5 z [Quick start](../README.md#quick-start), bez `git clone`:
 Homebrew, oMLX z modelem Gemma (~4 GB), `make install`, config i
@@ -50,12 +50,12 @@ scripts/install.sh
 Pierwszy start pobiera Whispera (~1,6 GB), więc może potrwać kilka minut.
 
 **Konfiguracja.** Przykładowy plik ma `profile: small`, czyli wersję na 16 GB.
-W `~/.config/localai/config.yaml` ustaw `whisper_language: "pl"`, jeśli
+W `~/.config/tutai/config.yaml` ustaw `whisper_language: "pl"`, jeśli
 dyktujesz głównie po polsku. Nie kopiuj configu z mocniejszego komputera bez
 zmian, bo wskazuje większe modele i foldery, których tu nie ma.
 
 **Czego nie ma w repo:** Twojego `config.yaml`, własnych skilli z
-`~/.localai/skills/` i vaultów. Skopiuj je osobno, jeśli są potrzebne.
+`~/.tutai/skills/` i vaultów. Skopiuj je osobno, jeśli są potrzebne.
 
 **Klucz Anthropic (opcjonalny).** Używają go tylko skille w chmurze, np. `ask`
 i `reply`. Polecenie zapyta o klucz i zapisze go w pęku kluczy:
@@ -64,20 +64,20 @@ i `reply`. Polecenie zapyta o klucz i zapisze go w pęku kluczy:
 security add-generic-password -a "$(id -un)" -s ANTHROPIC_API_KEY -w
 ```
 
-## 3. Nadaj uprawnienia LocalAI
+## 3. Nadaj uprawnienia Tutai
 
 Ustawienia systemowe → Prywatność i ochrona:
 
-- **Mikrofon → LocalAI**: macOS zapyta sam przy pierwszym użyciu.
-- **Dostępność → LocalAI**: ikona w pasku menu → **Enable Selection Access…**,
+- **Mikrofon → Tutai**: macOS zapyta sam przy pierwszym użyciu.
+- **Dostępność → Tutai**: ikona w pasku menu → **Enable Selection Access…**,
   potem włącz przełącznik i zrestartuj obie części:
 
 ```bash
-launchctl kickstart -k gui/$(id -u)/com.localai.server
+launchctl kickstart -k gui/$(id -u)/com.tutai.server
 ```
 
 ```bash
-launchctl kickstart -k gui/$(id -u)/com.localai.menubar
+launchctl kickstart -k gui/$(id -u)/com.tutai.menubar
 ```
 
 ## 4. Skonfiguruj Karabinera
@@ -123,9 +123,9 @@ Caps + V działa tylko z Ghostty.
 - **Nic się nie dzieje po żadnym klawiszu:** Karabiner nie ma uprawnień.
   Otwórz go, pokaże czego brakuje.
 - **Caps działa, dyktowanie nie:** `make doctor`, a potem
-  `grep '\[buttons\]' /tmp/localai-app.log | tail -1`. Ma być
+  `grep '\[buttons\]' /tmp/tutai-app.log | tail -1`. Ma być
   `installed (swallowing)`. Inny wynik oznacza brak Dostępności z kroku 3.
-- **Panel mówi „nie udało się”:** nie działa serwer LocalAI albo oMLX.
+- **Panel mówi „nie udało się”:** nie działa serwer Tutai albo oMLX.
   `make doctor` wskaże który.
 - **Chcesz cofnąć reguły:** skopiuj najnowszy
   `~/.config/karabiner/karabiner.json.bak-…` na `karabiner.json`.

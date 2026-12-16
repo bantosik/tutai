@@ -1,6 +1,6 @@
-# LocalAI LLM backend benchmark — oMLX vs llama.cpp on Qwen2.5-32B-4bit (M4 Pro)
+# Tutai LLM backend benchmark — oMLX vs llama.cpp on Qwen2.5-32B-4bit (M4 Pro)
 
-**Question:** Is one of the two backends meaningfully faster for the LocalAI
+**Question:** Is one of the two backends meaningfully faster for the Tutai
 intent pipeline (long fixed system prompt, short user message, JSON output)?
 
 **TL;DR:**
@@ -67,7 +67,7 @@ llama.cpp wins decode by ~5%.
 
 Source: [scripts/bench_warm_cache.py](../scripts/bench_warm_cache.py) — sends
 the actual `INTENT_SYSTEM_PROMPT` from
-[src/localai/cli_intent.py](../src/localai/cli_intent.py) (~2480 tokens) once
+[src/tutai/cli_intent.py](../src/tutai/cli_intent.py) (~2480 tokens) once
 cold then 3× warm with shared system prefix and varying user messages.
 
 | Backend | Cold wall (s) | Warm avg wall (s) | Cold→warm speedup |
@@ -210,13 +210,13 @@ GGUF download (~19 GB):
 uv run python -c "from huggingface_hub import hf_hub_download; \
   hf_hub_download(repo_id='bartowski/Qwen2.5-32B-Instruct-GGUF', \
   filename='Qwen2.5-32B-Instruct-Q4_K_M.gguf', \
-  local_dir='~/.local/share/localai/models')"
+  local_dir='~/.local/share/tutai/models')"
 ```
 
 ### Canonical raw-throughput bench
 
 ```
-llama-bench -m ~/.local/share/localai/models/Qwen2.5-32B-Instruct-Q4_K_M.gguf \
+llama-bench -m ~/.local/share/tutai/models/Qwen2.5-32B-Instruct-Q4_K_M.gguf \
   -ngl 99 -fa 1 -b 2048 -ub 2048 \
   -ctk q8_0 -ctv q8_0 -p 512,2048 -n 32
 ```
@@ -225,7 +225,7 @@ llama-bench -m ~/.local/share/localai/models/Qwen2.5-32B-Instruct-Q4_K_M.gguf \
 
 ```
 llama-server \
-  -m ~/.local/share/localai/models/Qwen2.5-32B-Instruct-Q4_K_M.gguf \
+  -m ~/.local/share/tutai/models/Qwen2.5-32B-Instruct-Q4_K_M.gguf \
   -ngl 99 -fa 1 -b 2048 -ub 2048 \
   --cache-type-k q8_0 --cache-type-v q8_0 \
   -c 8192 \
@@ -249,7 +249,7 @@ uv run python scripts/bench_omlx.py
 
 ## Decision (project-local)
 
-For LocalAI's intent pipeline on M4 Pro: **switch from oMLX to llama-server**
+For Tutai's intent pipeline on M4 Pro: **switch from oMLX to llama-server**
 for the ~1.6× warm-wall win. Trade-off accepted: an additional daemon to
 manage (vs oMLX's one-binary install), but `_RemoteBackend` already speaks
 OpenAI-compatible HTTP so the client side is a config-only change.
@@ -258,5 +258,5 @@ Operational notes after switch:
 - oMLX brew service stopped (`brew services stop omlx`).
 - llama-server runs via launchd plist at
   `~/Library/LaunchAgents/com.user.llama-server.plist` (auto-start on login).
-- LocalAI config: `models.llm_remote_url: http://127.0.0.1:8080`,
+- Tutai config: `models.llm_remote_url: http://127.0.0.1:8080`,
   `models.llm_remote_model: Qwen2.5-32B-Instruct-Q4_K_M.gguf`.

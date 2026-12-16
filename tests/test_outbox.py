@@ -17,13 +17,13 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from localai import outbox, pipeline as pipeline_module, server, workflows
-from localai.config import AppConfig, OutboxConfig, load_config
-from localai.doctor import FAIL, OK, check_outboxes
-from localai.inbox import InboxStore
-from localai.outbox import OutboxError, deliver, filename_for, resolve
-from localai.skills import Skill, required_permissions
-from localai.wake_listener import CaptureProfile
+from tutai import outbox, pipeline as pipeline_module, server, workflows
+from tutai.config import AppConfig, OutboxConfig, load_config
+from tutai.doctor import FAIL, OK, check_outboxes
+from tutai.inbox import InboxStore
+from tutai.outbox import OutboxError, deliver, filename_for, resolve
+from tutai.skills import Skill, required_permissions
+from tutai.wake_listener import CaptureProfile
 
 
 @pytest.fixture()
@@ -42,7 +42,7 @@ def files(box: OutboxConfig) -> list[str]:
 def test_outboxes_load_from_yaml(monkeypatch, tmp_path) -> None:
     p = tmp_path / "config.yaml"
     p.write_text(yaml.safe_dump({"outboxes": [{"label": "print", "path": "~/x"}]}))
-    monkeypatch.setenv("LOCALAI_CONFIG", str(p))
+    monkeypatch.setenv("TUTAI_CONFIG", str(p))
     [loaded] = load_config().outboxes
     assert loaded.label == "print"
     assert loaded.resolved_path == Path.home() / "x"
@@ -120,7 +120,7 @@ def test_a_long_pdf_keeps_its_last_line(box) -> None:
 
 
 def test_a_pdf_that_cannot_be_made_leaves_nothing(box, monkeypatch) -> None:
-    from localai import pdf
+    from tutai import pdf
 
     def broken(_text):
         raise RuntimeError("boom")
@@ -174,7 +174,7 @@ def test_doctor_reports_missing_folders_and_duplicate_labels(box) -> None:
 def voice(box, monkeypatch):
     """A Pipeline with only what the skill handlers touch, plus a record
     of LLM calls, clipboard writes and notifications."""
-    from localai import cli_dispatch
+    from tutai import cli_dispatch
 
     p = pipeline_module.Pipeline.__new__(pipeline_module.Pipeline)
     p.config = AppConfig(outboxes=[box])
@@ -201,7 +201,7 @@ def test_a_spoken_skill_delivers_and_says_where(voice, box) -> None:
     p, seen = voice
     _speak(p, outbox="print", filename="{slug}.md")
     assert files(box) == ["tytul.md"]
-    assert seen["notes"] == [("LocalAI: s → outbox", "print: tytul.md")]
+    assert seen["notes"] == [("Tutai: s → outbox", "print: tytul.md")]
 
 
 def test_a_bad_label_costs_no_model_call(voice) -> None:
@@ -224,7 +224,7 @@ def test_a_script_can_write_files_itself_or_hand_over_stdout(voice, box, tmp_pat
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts" / "run.py").write_text(
         "import os, pathlib\n"
-        "pathlib.Path(os.environ['LOCALAI_OUTBOX'], 'own.bin').write_bytes(b'\\x00')\n"
+        "pathlib.Path(os.environ['TUTAI_OUTBOX'], 'own.bin').write_bytes(b'\\x00')\n"
         "print('from stdout')\n")
 
     def run(**dispatch):

@@ -5,8 +5,8 @@ prompts. Eight visible registers hold plain text; the same register can
 act as **data** (a copied paragraph) or as **code** (a prompt template),
 depending on where it appears in an opcode — homoiconic, like Lisp.
 
-Implementation: [`registers.py`](../src/localai/registers.py). Pipeline
-wiring: Layer 1.5 in [`pipeline.py`](../src/localai/pipeline.py) (regex
+Implementation: [`registers.py`](../src/tutai/registers.py). Pipeline
+wiring: Layer 1.5 in [`pipeline.py`](../src/tutai/pipeline.py) (regex
 shortcut, sub-ms — register commands never reach the gemma classifier).
 HUD: "Registers" submenu in the menu bar, one row per register, click to
 copy. Web console: `http://127.0.0.1:8765/registers` (menu bar → **Open
@@ -16,7 +16,7 @@ Registers**) — see below.
 
 | Register | Role | Lifetime |
 |---|---|---|
-| `r0`–`r7` | working set; results allocate into the **lowest free** slot | `~/.local/share/localai/registers.json`, survives restarts |
+| `r0`–`r7` | working set; results allocate into the **lowest free** slot | `~/.local/share/tutai/registers.json`, survives restarts |
 | `@name` | named library (saved prompts and snippets) | same JSON; on *read*, misses fall back to `kind: llm` SKILL.md bodies (`@translate` works; saved names shadow skills). The web console lists both — solid chips are saved, dashed chips are skills |
 | `%clip` | live system clipboard | read-only |
 | `%last` | result of the previous `APL` | transient, not persisted |
@@ -125,8 +125,8 @@ the list boundary ambiguous.
 
 ## Web console — `/registers`
 
-Served by the FastAPI server ([`registers_ui.py`](../src/localai/registers_ui.py)
-holds the HTML, endpoints in [`server.py`](../src/localai/server.py)).
+Served by the FastAPI server ([`registers_ui.py`](../src/tutai/registers_ui.py)
+holds the HTML, endpoints in [`server.py`](../src/tutai/server.py)).
 Register file + named library + `%clip`/`%last` preview on the left, a
 console on the right. The console accepts **both syntaxes** on one input
 line (typed, with ↑/↓ history):
@@ -189,7 +189,7 @@ Endpoints:
 ## Composer — the global command builder
 
 The opcode builder's state machine lives in the **server**
-([`composer.py`](../src/localai/composer.py)), not in the browser: one
+([`composer.py`](../src/tutai/composer.py)), not in the browser: one
 global, in-memory composition (ephemeral, like `%last`) shared by every
 client. The web console and the Stream Deck plugin press the same
 machine through `POST /registers/press`, so a composition started on

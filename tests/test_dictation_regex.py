@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import pytest
 
-from localai.skills import (
+from tutai.skills import (
     SkillRegistry,
     builtin_skills_dir,
     user_skills_dir,

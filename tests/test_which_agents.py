@@ -34,18 +34,18 @@ wa = _load()
 @pytest.mark.parametrize(
     "path,expected",
     [
-        ("src/localai/app.py", {"menubar"}),
-        ("src/localai/wake_listener.py", {"menubar"}),
-        ("src/localai/server.py", {"server"}),
-        ("src/localai/inbox_ui.py", {"server"}),
-        ("src/localai/registers.py", {"menubar", "server"}),
-        ("src/localai/intent_prompts.py", {"menubar", "server"}),
+        ("src/tutai/app.py", {"menubar"}),
+        ("src/tutai/wake_listener.py", {"menubar"}),
+        ("src/tutai/server.py", {"server"}),
+        ("src/tutai/inbox_ui.py", {"server"}),
+        ("src/tutai/registers.py", {"menubar", "server"}),
+        ("src/tutai/intent_prompts.py", {"menubar", "server"}),
         ("clients/streamdeck/src/plugin.ts", {"streamdeck"}),
         # CLI-only tools: neither long-running agent loads them.
-        ("src/localai/doctor.py", set()),
-        ("src/localai/cli_ocr.py", set()),
+        ("src/tutai/doctor.py", set()),
+        ("src/tutai/cli_ocr.py", set()),
         # Skills are re-read from disk per invocation.
-        ("src/localai/skills_builtin/ask.md", set()),
+        ("src/tutai/skills_builtin/ask.md", set()),
         # Not agent code at all.
         ("tests/test_registers.py", set()),
         ("docs/pipeline.md", set()),
@@ -57,12 +57,12 @@ def test_mapping(path: str, expected: set[str]) -> None:
 
 
 def test_unknown_package_module_defaults_to_both() -> None:
-    """An unlisted module under src/localai/ must restart BOTH.
+    """An unlisted module under src/tutai/ must restart BOTH.
 
     The server imports broadly, so "no restart needed" is the dangerous
     direction to guess wrong in: the change silently doesn't apply.
     """
-    assert wa.agents_for(["src/localai/some_brand_new_module.py"]) == {
+    assert wa.agents_for(["src/tutai/some_brand_new_module.py"]) == {
         "menubar",
         "server",
     }
@@ -72,11 +72,11 @@ def test_absolute_paths_resolve_the_same_as_relative() -> None:
     """The Claude Code hook passes ABSOLUTE paths.
 
     Regression guard for a real bug: the mapping originally tested
-    `"localai" in Path(p).parts`, and since the project directory is itself
-    named `localai`, every absolute path in the repo matched — a test file
+    `"tutai" in Path(p).parts`, and since the project directory is itself
+    named `tutai`, every absolute path in the repo matched — a test file
     was reported as needing both agents restarted.
     """
-    for rel in ("src/localai/server.py", "tests/test_registers.py", "README.md"):
+    for rel in ("src/tutai/server.py", "tests/test_registers.py", "README.md"):
         assert wa.agents_for([str(REPO / rel)]) == wa.agents_for([rel]), rel
 
 
@@ -86,11 +86,11 @@ def test_a_test_file_never_triggers_a_restart() -> None:
 
 
 def test_config_yaml_restarts_both() -> None:
-    assert wa.agents_for(["~/.config/localai/config.yaml"]) == {"menubar", "server"}
+    assert wa.agents_for(["~/.config/tutai/config.yaml"]) == {"menubar", "server"}
 
 
 def test_multiple_paths_union() -> None:
-    assert wa.agents_for(["src/localai/app.py", "src/localai/server.py"]) == {
+    assert wa.agents_for(["src/tutai/app.py", "src/tutai/server.py"]) == {
         "menubar",
         "server",
     }
@@ -99,12 +99,12 @@ def test_multiple_paths_union() -> None:
 def test_every_owned_module_still_exists() -> None:
     """OWNERS must not drift from reality — a renamed module would otherwise
     silently fall through to the both-agents default forever."""
-    pkg = REPO / "src" / "localai"
+    pkg = REPO / "src" / "tutai"
     missing = [name for name in wa.OWNERS if not (pkg / name).exists()]
     assert not missing, f"OWNERS names modules that no longer exist: {missing}"
 
 
 def test_no_restart_modules_still_exist() -> None:
-    pkg = REPO / "src" / "localai"
+    pkg = REPO / "src" / "tutai"
     missing = [name for name in wa.NO_RESTART if not (pkg / name).exists()]
     assert not missing, f"NO_RESTART names modules that no longer exist: {missing}"

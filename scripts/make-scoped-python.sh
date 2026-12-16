@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build .venv/LocalAI.app — a TCC-scoped interpreter bundle for the
-# LocalAI LaunchAgents.
+# Build .venv/Tutai.app — a TCC-scoped interpreter bundle for the
+# Tutai LaunchAgents.
 #
 # Why a bundle, not just a re-signed binary copy (the history matters —
 # each simpler variant failed for a concrete reason):
@@ -21,9 +21,9 @@
 #
 # Hence: a minimal .app bundle whose executable IS the final interpreter
 # image, with an Info.plist that carries the usage descriptions and the
-# com.localai.agent identity. Both LaunchAgents run it, so the
+# com.tutai.agent identity. Both LaunchAgents run it, so the
 # Microphone and Accessibility lists show a single, well-scoped
-# "LocalAI" entry.
+# "Tutai" entry.
 #
 # venv discovery inside the bundle: python looks for pyvenv.cfg next to
 # the executable and one directory up — we place a copy at
@@ -40,8 +40,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 VENV="$PROJECT_ROOT/.venv"
-APP="$VENV/LocalAI.app"
-EXE="$APP/Contents/MacOS/LocalAI"
+APP="$VENV/Tutai.app"
+EXE="$APP/Contents/MacOS/Tutai"
 
 REAL="$(readlink -f "$VENV/bin/python")"
 if [ ! -x "$REAL" ]; then
@@ -70,11 +70,11 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>com.localai.agent</string>
+    <string>com.tutai.agent</string>
     <key>CFBundleName</key>
-    <string>LocalAI</string>
+    <string>Tutai</string>
     <key>CFBundleExecutable</key>
-    <string>LocalAI</string>
+    <string>Tutai</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -82,9 +82,9 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>LocalAI listens for the wake word and voice commands.</string>
+    <string>Tutai listens for the wake word and voice commands.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>LocalAI dispatches actions (notes, notifications, app control) via AppleScript.</string>
+    <string>Tutai dispatches actions (notes, notifications, app control) via AppleScript.</string>
 </dict>
 </plist>
 EOF
@@ -97,21 +97,21 @@ ln -sfn "../../lib" "$APP/Contents/lib"
 # signature lives in the Mach-O itself, so it survives the move — and
 # TCC keys off the main executable's signature (custom identifier ⇒
 # unique cdhash ⇒ own identity); the bundle seal isn't needed.
-TMP_BIN="$(mktemp -d)/LocalAI"
+TMP_BIN="$(mktemp -d)/Tutai"
 cp -f "$REAL" "$TMP_BIN"
-codesign --force --sign - --identifier com.localai.agent "$TMP_BIN"
+codesign --force --sign - --identifier com.tutai.agent "$TMP_BIN"
 mv -f "$TMP_BIN" "$EXE"
 
 # Smoke test: venv site-packages must resolve through the bundle prefix
-# (localai importable) and the process must keep the bundle executable
+# (tutai importable) and the process must keep the bundle executable
 # as its image (no re-exec back to the global Python.app).
 "$EXE" - <<'PY'
 import os
 import sys
-import localai  # noqa: F401
+import tutai  # noqa: F401
 exe = os.path.realpath(sys.executable)
-assert exe.endswith("LocalAI.app/Contents/MacOS/LocalAI"), f"re-exec'd: {exe}"
+assert exe.endswith("Tutai.app/Contents/MacOS/Tutai"), f"re-exec'd: {exe}"
 print(f"✓ scoped interpreter ok: prefix={sys.prefix}")
 PY
 
-echo "✓ built $APP (identifier com.localai.agent)"
+echo "✓ built $APP (identifier com.tutai.agent)"

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Remove the LocalAI menu-bar LaunchAgent.
+# Remove the Tutai menu-bar LaunchAgent.
 
 set -euo pipefail
 
-LABEL="com.localai.menubar"
+LABEL="com.tutai.menubar"
 DOMAIN="gui/$(id -u)"
 PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
 
@@ -17,6 +17,6 @@ else
 fi
 
 # Best-effort kill of any straggler running outside launchd's tracking.
-pkill -f "python -m localai" 2>/dev/null || true
+pkill -f "python -m tutai" 2>/dev/null || true
 
 echo "✓ Menu bar agent uninstalled."

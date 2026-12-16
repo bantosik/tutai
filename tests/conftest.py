@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from localai.registers import RegisterFile
+from tutai.registers import RegisterFile
 
 
 @pytest.fixture()

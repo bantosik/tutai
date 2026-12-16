@@ -8,7 +8,7 @@ import streamDeck, {
 	type WillDisappearEvent,
 } from "@elgato/streamdeck";
 
-import { press, type RegistersState } from "../localai";
+import { press, type RegistersState } from "../tutai";
 import { refreshNow, subscribe, unsubscribe } from "../poller";
 import { wrapTitle } from "../titles";
 
@@ -27,7 +27,7 @@ type TokenSettings = { token?: string };
  * accent image) marks composer membership — active opcode, picked
  * operands, toggled INPLACE, runnable GO.
  */
-@action({ UUID: "com.localai.registers.token" })
+@action({ UUID: "com.tutai.registers.token" })
 export class TokenKey extends SingletonAction<TokenSettings> {
 	private instances = new Map<string, { key: KeyAction<TokenSettings>; token: string }>();
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the LocalAI rules into this Mac's Karabiner-Elements config.
+"""Install the Tutai rules into this Mac's Karabiner-Elements config.
 
     clients/karabiner/install.py --dry-run
     clients/karabiner/install.py [--no-mouse] [--no-right-cmd] [--no-caps]
@@ -24,11 +24,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-RULES = HERE / "localai.json"
+RULES = HERE / "tutai.json"
 CLI = Path("/Applications/Karabiner-Elements.app/Contents/Helpers/karabiner_cli")
 
-# What localai.json is written with, replaced by this machine's values.
-DEFAULT_REPO = "~/projects/localai"
+# What tutai.json is written with, replaced by this machine's values.
+DEFAULT_REPO = "~/projects/tutai"
 DEFAULT_TERMINAL = "com.mitchellh.ghostty"
 DEFAULT_EDITOR = "com.jetbrains.pycharm"
 
@@ -51,7 +51,7 @@ def load_rules(args: argparse.Namespace) -> list[dict]:
         prefix
         for prefix, off in (
             ("EX-G:", args.no_mouse),
-            ("LocalAI: right ⌘", args.no_right_cmd),
+            ("Tutai: right ⌘", args.no_right_cmd),
             ("Caps layer:", args.no_caps),
         )
         if off

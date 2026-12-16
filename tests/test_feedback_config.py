@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from localai.config import AppConfig, FeedbackConfig, _dict_to_config
+from tutai.config import AppConfig, FeedbackConfig, _dict_to_config
 
 
 REQUIRED_FIELDS = ("sound_capture_start", "sound_capture_end", "sound_done", "sound_error")

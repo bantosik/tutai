@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install LocalAI as two per-user launchd LaunchAgents: server + menu bar.
+# Install Tutai as two per-user launchd LaunchAgents: server + menu bar.
 #
 # Idempotent — safe to re-run after pulling new code or editing config.
 # It rewrites the plist with the current paths, then bootouts + bootstraps
@@ -8,7 +8,7 @@
 # Pairs with scripts/uninstall.sh.
 #
 # The menu-bar plist is rewritten every time. The server plist
-# (com.localai.server, which runs run-localai.sh) is written only when there
+# (com.tutai.server, which runs run-tutai.sh) is written only when there
 # is none, so environment variables added to it by hand survive a re-run.
 
 set -euo pipefail
@@ -18,8 +18,8 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # TCC-scoped interpreter bundle (own code-sign identity + Info.plist —
 # see make-scoped-python.sh's header for why the plain venv python
 # won't do for Accessibility/Microphone).
-VENV_PYTHON="$PROJECT_ROOT/.venv/LocalAI.app/Contents/MacOS/LocalAI"
-LABEL="com.localai.menubar"
+VENV_PYTHON="$PROJECT_ROOT/.venv/Tutai.app/Contents/MacOS/Tutai"
+LABEL="com.tutai.menubar"
 DOMAIN="gui/$(id -u)"
 PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
 
@@ -45,7 +45,7 @@ cat > "$PLIST_PATH" <<EOF
     <array>
         <string>${VENV_PYTHON}</string>
         <string>-m</string>
-        <string>localai</string>
+        <string>tutai</string>
     </array>
 
     <key>WorkingDirectory</key>
@@ -57,7 +57,7 @@ cat > "$PLIST_PATH" <<EOF
         <string>${HOME}</string>
         <key>PATH</key>
         <string>${PROJECT_ROOT}/.venv/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-        <key>LOCALAI_SERVER</key>
+        <key>TUTAI_SERVER</key>
         <string>http://127.0.0.1:8765</string>
     </dict>
 
@@ -78,14 +78,14 @@ cat > "$PLIST_PATH" <<EOF
     <key>ThrottleInterval</key>
     <integer>10</integer>
 
-    <!-- Same log file the manual 'python -m localai > /tmp/localai-app.log'
+    <!-- Same log file the manual 'python -m tutai > /tmp/tutai-app.log'
          workflow uses, so debugging looks the same regardless of how it
          was launched. -->
     <key>StandardOutPath</key>
-    <string>/tmp/localai-app.log</string>
+    <string>/tmp/tutai-app.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/tmp/localai-app.log</string>
+    <string>/tmp/tutai-app.log</string>
 </dict>
 </plist>
 EOF
@@ -93,9 +93,9 @@ EOF
 # Truncate the agent log. launchd appends forever and never rotates, so a
 # fresh install would otherwise inherit every past run's output — including
 # old crash loops, which then look current to anyone reading the tail.
-: > /tmp/localai-app.log 2>/dev/null || true
+: > /tmp/tutai-app.log 2>/dev/null || true
 
-SERVER_LABEL="com.localai.server"
+SERVER_LABEL="com.tutai.server"
 SERVER_PLIST="$HOME/Library/LaunchAgents/${SERVER_LABEL}.plist"
 if [ ! -f "$SERVER_PLIST" ]; then
     mkdir -p "$PROJECT_ROOT/output"
@@ -108,7 +108,7 @@ if [ ! -f "$SERVER_PLIST" ]; then
     <string>${SERVER_LABEL}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>${PROJECT_ROOT}/run-localai.sh</string>
+        <string>${PROJECT_ROOT}/run-tutai.sh</string>
     </array>
     <key>WorkingDirectory</key>
     <string>${PROJECT_ROOT}</string>
@@ -116,7 +116,7 @@ if [ ! -f "$SERVER_PLIST" ]; then
     <dict>
         <key>HOME</key>
         <string>${HOME}</string>
-        <key>LOCALAI_OUTPUT_DIR</key>
+        <key>TUTAI_OUTPUT_DIR</key>
         <string>${PROJECT_ROOT}/output</string>
         <key>PATH</key>
         <string>${PROJECT_ROOT}/.venv/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
@@ -126,9 +126,9 @@ if [ ! -f "$SERVER_PLIST" ]; then
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/tmp/localai-server.out.log</string>
+    <string>/tmp/tutai-server.out.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/localai-server.err.log</string>
+    <string>/tmp/tutai-server.err.log</string>
 </dict>
 </plist>
 EOF
@@ -156,7 +156,7 @@ launchctl kickstart -k "${DOMAIN}/${LABEL}"
 echo
 echo "── verifying ────────────────────────────────────────────────────────"
 sleep 3
-if ! "$PROJECT_ROOT/.venv/bin/python" -m localai.doctor; then
+if ! "$PROJECT_ROOT/.venv/bin/python" -m tutai.doctor; then
     echo
     echo "✗ Install completed but the health check failed — see above." >&2
     exit 1
@@ -171,8 +171,8 @@ Useful commands (full list in CLAUDE.md):
   Restart:    launchctl kickstart -k ${DOMAIN}/${LABEL}
   Stop:       launchctl bootout ${DOMAIN}/${LABEL}
   Status:     launchctl print ${DOMAIN}/${LABEL} | head -20
-  Logs:       tail -f /tmp/localai-app.log
-  Health:     localai-doctor
-  Log scan:   localai-logscan --since-last
+  Logs:       tail -f /tmp/tutai-app.log
+  Health:     tutai-doctor
+  Log scan:   tutai-logscan --since-last
   Uninstall:  scripts/uninstall.sh
 EOF

@@ -1,7 +1,7 @@
 """Smoke benchmark for llama-cpp-python with the local GGUF model.
 
 Compares the current production-style config (just `n_gpu_layers=-1`, matching
-[localai.llm._LocalBackend.load](src/localai/llm.py)) against the flag set
+[tutai.llm._LocalBackend.load](src/tutai/llm.py)) against the flag set
 from the speedup report:
 
     -ngl 99 -fa 1 -b 2048 -ub 2048 --cache-type-k q8_0 --cache-type-v q8_0
@@ -23,7 +23,7 @@ import gc
 import time
 from pathlib import Path
 
-DEFAULT_MODEL = "~/.local/share/localai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+DEFAULT_MODEL = "~/.local/share/tutai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
 GGML_TYPE_Q8_0 = 8  # ggml_type enum: F32=0, F16=1, Q4_0=2, Q4_1=3, Q5_0=6, Q5_1=7, Q8_0=8
 
 
@@ -108,7 +108,7 @@ def main() -> int:
     print(f"Model: {model_path}\nn_ctx: {args.n_ctx}")
 
     configs: list[tuple[str, dict]] = [
-        # Baseline mirrors localai.llm._LocalBackend.load — only n_gpu_layers is set.
+        # Baseline mirrors tutai.llm._LocalBackend.load — only n_gpu_layers is set.
         ("baseline (prod, no extra flags)", dict(n_gpu_layers=-1)),
         ("+ flash_attn", dict(n_gpu_layers=-1, flash_attn=True)),
         (

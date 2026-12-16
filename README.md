@@ -1,4 +1,4 @@
-# LocalAI
+# Tutai
 
 A fully-local AI control center for macOS. Speech-to-text, LLM chat, text-to-speech — all running on your machine, no cloud.
 
@@ -46,22 +46,22 @@ brew install jundot/omlx/omlx
 # huggingface_hub: `uv tool install huggingface_hub` if you don't have it.
 hf download mlx-community/gemma-4-e4b-it-4bit \
   --local-dir ~/.omlx/models/gemma-4-e4b-it-4bit
-# LocalAI and `make doctor` expect oMLX on port 5555. Run it once in the
+# Tutai and `make doctor` expect oMLX on port 5555. Run it once in the
 # foreground to persist that to ~/.omlx/settings.json, Ctrl-C, then start
 # the background service:
 omlx serve --model-dir ~/.omlx/models --port 5555
 omlx start
 
-# 2. LocalAI itself (creates .venv; installs mlx-whisper, not llama.cpp)
-git clone <this repo> ~/projects/localai && cd ~/projects/localai
+# 2. Tutai itself (creates .venv; installs mlx-whisper, not llama.cpp)
+git clone <this repo> ~/projects/tutai && cd ~/projects/tutai
 make install
 
 # 3. Config. The example uses the `small` profile (see Memory profiles
 #    below if your Mac has 36 GB or more). Skim it once: pick a TTS voice,
-#    and optionally add vaults (notes folders LocalAI may write into) and
+#    and optionally add vaults (notes folders Tutai may write into) and
 #    outboxes (folders it drops finished files into).
-mkdir -p ~/.config/localai
-cp config.example.yaml ~/.config/localai/config.yaml
+mkdir -p ~/.config/tutai
+cp config.example.yaml ~/.config/tutai/config.yaml
 
 # 4. Fetch the TTS voice your config names (~64 MB) and report on the rest
 make models
@@ -70,7 +70,7 @@ make models
 make doctor
 
 # 6. Try it
-.venv/bin/localai-transcribe path/to/audio.m4a
+.venv/bin/tutai-transcribe path/to/audio.m4a
 make run          # menu-bar app (needs Accessibility + Microphone)
 ```
 
@@ -86,7 +86,7 @@ setup of another Mac, in Polish, step by step:
 
 ## Memory profiles
 
-LocalAI keeps several models in memory at once: a speech-to-text model
+Tutai keeps several models in memory at once: a speech-to-text model
 (Whisper), one or two language models served by oMLX, and optionally a
 model that matches spoken app names. How many of them fit depends on your
 Mac's RAM, so the config has a single line that picks a set sized for it:
@@ -125,8 +125,8 @@ and local-only skills such as clean-message — runs on Gemma 4B instead of a
 little less reliably.
 
 **Switching to `large`.** Set `profile: large` in
-`~/.config/localai/config.yaml`, download the bigger model into oMLX, and
-restart oMLX and LocalAI:
+`~/.config/tutai/config.yaml`, download the bigger model into oMLX, and
+restart oMLX and Tutai:
 
 ```bash
 # the 32B language model, into oMLX's model folder (~18 GB)
@@ -136,7 +136,7 @@ hf download mlx-community/Qwen2.5-32B-Instruct-4bit \
 hf download BAAI/bge-m3 --include "onnx/*"
 ```
 
-If the app matcher is missing, LocalAI does not fail: the language model
+If the app matcher is missing, Tutai does not fail: the language model
 picks the app instead, as on `small`.
 
 **Changing one thing.** A profile only supplies defaults. Any value you set
@@ -152,7 +152,7 @@ server:
 ```
 
 Keep the `profile:` line. Without it nothing is preset and you would have to
-set every model yourself; a misspelt profile name stops LocalAI with an
+set every model yourself; a misspelt profile name stops Tutai with an
 error that lists the valid ones.
 
 oMLX also has its own memory limit (by default your RAM minus 8 GB) and
@@ -170,12 +170,12 @@ oMLX) is not installed by default; add it with `make install-llama`.
 
 Both commands are **pipeable**: stdout contains only the result; progress goes to stderr (silence with `2>/dev/null`).
 
-### `localai-transcribe`
+### `tutai-transcribe`
 
 Transcribe an audio or video file using `faster-whisper`. Accepts anything PyAV can decode (`.opus`, `.m4a`, `.mp3`, `.wav`, `.flac`, `.mp4`, `.mov`, …).
 
 ```bash
-localai-transcribe AUDIO_FILE [--format text|json|srt]
+tutai-transcribe AUDIO_FILE [--format text|json|srt]
                               [--language LANG]
                               [--model MODEL]
                               [--copy]
@@ -195,17 +195,17 @@ localai-transcribe AUDIO_FILE [--format text|json|srt]
 **Examples:**
 
 ```bash
-localai-transcribe meeting.m4a                          # → transcript on stdout
-localai-transcribe video.mp4 --format srt --output sub.srt
-localai-transcribe interview.opus --model large-v3 --copy
+tutai-transcribe meeting.m4a                          # → transcript on stdout
+tutai-transcribe video.mp4 --format srt --output sub.srt
+tutai-transcribe interview.opus --model large-v3 --copy
 ```
 
-### `localai-llm`
+### `tutai-llm`
 
 Run a prompt through the configured local LLM. Accepts the prompt as an argument, from stdin, or both (concatenated).
 
 ```bash
-localai-llm [PROMPT] [--system "..."]
+tutai-llm [PROMPT] [--system "..."]
                      [--model PATH]
                      [--stream]
                      [--copy]
@@ -226,17 +226,17 @@ localai-llm [PROMPT] [--system "..."]
 
 ```bash
 # Direct prompt
-localai-llm "Explain TCP in one sentence."
+tutai-llm "Explain TCP in one sentence."
 
 # Stdin
-echo "What is the capital of France?" | localai-llm
+echo "What is the capital of France?" | tutai-llm
 
 # System-prompt override (Llama 3.1 follows this well; Mistral 7B Q4 ignores it)
-localai-llm --system "Always respond in pirate speak." "What is 2+2?"
+tutai-llm --system "Always respond in pirate speak." "What is 2+2?"
 
 # Strict JSON output
 echo "Hi! Reminder: meeting tomorrow at 10am, bring Q1 numbers." \
-  | localai-llm --temperature 0.1 \
+  | tutai-llm --temperature 0.1 \
                 --system 'Output JSON only: {"summary": string, "action_items": string[]}'
 ```
 
@@ -244,16 +244,16 @@ echo "Hi! Reminder: meeting tomorrow at 10am, bring Q1 numbers." \
 
 ```bash
 # Voice memo → summary in clipboard
-localai-transcribe memo.m4a 2>/dev/null \
-  | localai-llm --system "Summarize in 3 bullet points." --copy
+tutai-transcribe memo.m4a 2>/dev/null \
+  | tutai-llm --system "Summarize in 3 bullet points." --copy
 
 # Audio → translation
-localai-transcribe audio.opus 2>/dev/null \
-  | localai-llm --temperature 0.1 \
+tutai-transcribe audio.opus 2>/dev/null \
+  | tutai-llm --temperature 0.1 \
                 --system "You are a translator. Output ONLY the Polish translation. No explanation."
 
 # Read a file, ask a question about it
-cat notes.txt | localai-llm "Summarize the above in one paragraph."
+cat notes.txt | tutai-llm "Summarize the above in one paragraph."
 ```
 
 ---
@@ -267,7 +267,7 @@ Run with `make run`. An `AI` icon appears in the menu bar.
 | Hold `Cmd+Shift+D` | Dictation | Speech → Whisper → paste into the focused text field |
 | Hold `Cmd+Shift+A` | Assistant | Speech → Whisper → LLM → spoken response via Piper |
 
-Recording auto-stops 1.5 s after you stop speaking (Silero VAD), or when you release the hotkey. Hotkeys are configurable in `~/.config/localai/config.yaml`.
+Recording auto-stops 1.5 s after you stop speaking (Silero VAD), or when you release the hotkey. Hotkeys are configurable in `~/.config/tutai/config.yaml`.
 
 You can also click items in the menu to trigger dictation/assistant manually (handy if hotkeys aren't granted yet).
 
@@ -308,10 +308,10 @@ You can also click items in the menu to trigger dictation/assistant manually (ha
 | `tts.py` | Piper TTS wrapper, with sentence-streaming for low-latency speech |
 | `textinsert.py` | Save clipboard → set new text → simulate `Cmd+V` → restore clipboard |
 | `pipeline.py` | Orchestrates the dictation and assistant flows |
-| `cli.py` | `localai-transcribe` entrypoint |
-| `cli_llm.py` | `localai-llm` entrypoint |
+| `cli.py` | `tutai-transcribe` entrypoint |
+| `cli_llm.py` | `tutai-llm` entrypoint |
 | `permissions.py` | Accessibility/microphone checks |
-| `config.py` | YAML config loader (`~/.config/localai/config.yaml`) |
+| `config.py` | YAML config loader (`~/.config/tutai/config.yaml`) |
 | `models.py` | Piper URL derivation, `provision_models()`, and model-path validation |
 
 ### Threading
@@ -352,10 +352,10 @@ Sample assistant run:
 Server requests log a per-endpoint line and surface the wall-clock total in the `X-Timing-Total` response header:
 
 ```
-INFO:localai.server:[timing] http POST /transcribe 0.512s status=200
+INFO:tutai.server:[timing] http POST /transcribe 0.512s status=200
 ```
 
-Disable all timing output with `LOCALAI_TIMING=0` (e.g. for benchmarks where stderr noise matters).
+Disable all timing output with `TUTAI_TIMING=0` (e.g. for benchmarks where stderr noise matters).
 
 ---
 
@@ -391,7 +391,7 @@ hf download mlx-community/Qwen2.5-32B-Instruct-4bit \
 omlx start
 ```
 
-`localai-doctor` checks that oMLX is listening and that both configured models
+`tutai-doctor` checks that oMLX is listening and that both configured models
 are present, and prints exactly this command when one is missing. It probes
 oMLX **without credentials** — an unauthenticated 401 already proves the
 server is up — so it never reads the API key in `~/.omlx/settings.json`.
@@ -416,7 +416,7 @@ Any GGUF file works. Recommended alternatives we've tested or vetted:
 
 ```bash
 curl -fL --progress-bar \
-  -o ~/.local/share/localai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf \
+  -o ~/.local/share/tutai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf \
   "https://huggingface.co/lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
 ```
 
@@ -424,13 +424,13 @@ Then point `models.llm_model` in your config at the new file:
 
 ```yaml
 models:
-  llm_model: "~/.local/share/localai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+  llm_model: "~/.local/share/tutai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
 ```
 
 Or override per-command without editing the config:
 
 ```bash
-localai-llm --model ~/.local/share/localai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf "..."
+tutai-llm --model ~/.local/share/tutai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf "..."
 ```
 
 #### Quantization quick guide
@@ -452,7 +452,7 @@ Piper has 100+ voices in 30+ languages at [`rhasspy/piper-voices`](https://huggi
 To install Polish voice "Darkman" for example:
 
 ```bash
-DEST=~/.local/share/localai/models
+DEST=~/.local/share/tutai/models
 curl -fL -o "$DEST/pl_PL-darkman-medium.onnx" \
   "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/pl/pl_PL/darkman/medium/pl_PL-darkman-medium.onnx"
 curl -fL -o "$DEST/pl_PL-darkman-medium.onnx.json" \
@@ -463,8 +463,8 @@ Then in your config:
 
 ```yaml
 models:
-  tts_model: "~/.local/share/localai/models/pl_PL-darkman-medium.onnx"
-  tts_config: "~/.local/share/localai/models/pl_PL-darkman-medium.onnx.json"
+  tts_model: "~/.local/share/tutai/models/pl_PL-darkman-medium.onnx"
+  tts_config: "~/.local/share/tutai/models/pl_PL-darkman-medium.onnx.json"
 ```
 
 The URL pattern is:
@@ -499,11 +499,11 @@ For Polish/Spanish/multilingual content, **use `large-v3`**. For English-only di
 
 The two CLI commands are designed for shell pipelines, which makes them easy to wire into Shortcuts via the **Run Shell Script** action.
 
-The full path to each binary is `<localai>/.venv/bin/localai-transcribe`, where `<localai>` is the absolute path to wherever you cloned this repo. Get it with `pwd` from the repo root, then substitute it into the snippets below — Shortcuts doesn't inherit your shell `PATH`, so absolute paths are required.
+The full path to each binary is `<tutai>/.venv/bin/tutai-transcribe`, where `<tutai>` is the absolute path to wherever you cloned this repo. Get it with `pwd` from the repo root, then substitute it into the snippets below — Shortcuts doesn't inherit your shell `PATH`, so absolute paths are required.
 
 ```
-<localai>/.venv/bin/localai-transcribe
-<localai>/.venv/bin/localai-llm
+<tutai>/.venv/bin/tutai-transcribe
+<tutai>/.venv/bin/tutai-llm
 ```
 
 Always set:
@@ -517,7 +517,7 @@ Always set:
 2. In the right-side **i** panel, enable **Use as Quick Action** → **Finder**, set **Receive** to *Audio Files / Movies*.
 3. Add **Run Shell Script** action:
    ```bash
-   <localai>/.venv/bin/localai-transcribe "$1" --copy 2>/dev/null
+   <tutai>/.venv/bin/tutai-transcribe "$1" --copy 2>/dev/null
    ```
 4. (Optional) Add **Show Notification** with text `Transcript copied`.
 
@@ -528,8 +528,8 @@ Always set:
 1. New Shortcut: `Summarize Voice Memo`. Receive: *Audio Files*.
 2. **Run Shell Script**:
    ```bash
-   <localai>/.venv/bin/localai-transcribe "$1" 2>/dev/null \
-     | <localai>/.venv/bin/localai-llm \
+   <tutai>/.venv/bin/tutai-transcribe "$1" 2>/dev/null \
+     | <tutai>/.venv/bin/tutai-llm \
          --temperature 0.1 \
          --system "Summarize this voice memo in 2-3 sentences. Output only the summary." \
          --copy 2>/dev/null
@@ -541,7 +541,7 @@ Always set:
 ```bash
 INPUT="$1"
 OUTPUT="${INPUT%.*}.txt"
-<localai>/.venv/bin/localai-transcribe "$INPUT" --output "$OUTPUT" 2>/dev/null
+<tutai>/.venv/bin/tutai-transcribe "$INPUT" --output "$OUTPUT" 2>/dev/null
 echo "$OUTPUT"
 ```
 
@@ -550,8 +550,8 @@ The Shortcut's output is the new file's path, so you can chain it into **Show in
 ### Shortcut 4 — Translate audio file to Polish
 
 ```bash
-<localai>/.venv/bin/localai-transcribe "$1" 2>/dev/null \
-  | <localai>/.venv/bin/localai-llm \
+<tutai>/.venv/bin/tutai-transcribe "$1" 2>/dev/null \
+  | <tutai>/.venv/bin/tutai-llm \
       --temperature 0.1 \
       --system "You are a translator. Output ONLY the Polish translation of the user's text. No explanation, no greeting." \
       2>/dev/null
@@ -574,7 +574,7 @@ The shortcut's output is plain text; pipe it into **Copy to Clipboard**, **Quick
 
 | Permission | Required for | Where to grant |
 |------------|--------------|----------------|
-| **Microphone** | All audio recording (menu-bar app, `localai-transcribe` does NOT need this — it reads files) | System Settings → Privacy & Security → Microphone |
+| **Microphone** | All audio recording (menu-bar app, `tutai-transcribe` does NOT need this — it reads files) | System Settings → Privacy & Security → Microphone |
 | **Accessibility** | Global hotkeys + simulating Cmd+V to paste into focused fields | System Settings → Privacy & Security → Accessibility |
 | **Input Monitoring** | Global hotkeys (in some macOS versions) | System Settings → Privacy & Security → Input Monitoring |
 
@@ -586,17 +586,17 @@ If you grant the Terminal app Accessibility, **every command run in Terminal** g
 
 ```bash
 make app
-# Move dist/LocalAI.app to /Applications, launch it from Finder.
-# Grant Accessibility to ONLY "LocalAI" — leave Terminal disabled.
+# Move dist/Tutai.app to /Applications, launch it from Finder.
+# Grant Accessibility to ONLY "Tutai" — leave Terminal disabled.
 ```
 
-The bundle uses `LSUIElement = true`, so it's menu-bar-only (no dock icon). The CLI commands (`localai-transcribe`, `localai-llm`) never need Accessibility — they only read files and print text — so they continue to work from Terminal regardless.
+The bundle uses `LSUIElement = true`, so it's menu-bar-only (no dock icon). The CLI commands (`tutai-transcribe`, `tutai-llm`) never need Accessibility — they only read files and print text — so they continue to work from Terminal regardless.
 
 ---
 
 ## Configuration reference
 
-`~/.config/localai/config.yaml`. All sections are optional; missing values fall back to defaults.
+`~/.config/tutai/config.yaml`. All sections are optional; missing values fall back to defaults.
 
 ```yaml
 hotkeys:
@@ -607,12 +607,12 @@ models:
   whisper_model: "large-v3"
   whisper_language: null          # null = auto-detect
 
-  llm_model: "~/.local/share/localai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+  llm_model: "~/.local/share/tutai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
   llm_n_gpu_layers: -1            # -1 = offload everything to Metal
   llm_context_length: 4096
 
-  tts_model: "~/.local/share/localai/models/en_US-amy-medium.onnx"
-  tts_config: "~/.local/share/localai/models/en_US-amy-medium.onnx.json"
+  tts_model: "~/.local/share/tutai/models/en_US-amy-medium.onnx"
+  tts_config: "~/.local/share/tutai/models/en_US-amy-medium.onnx.json"
 
 audio:
   sample_rate: 16000
@@ -621,11 +621,11 @@ audio:
   silence_duration: 1.5           # Seconds of silence to auto-stop
   max_duration: 30.0              # Max recording length
 
-models_dir: "~/.local/share/localai/models"
+models_dir: "~/.local/share/tutai/models"
 system_prompt: "You are a helpful assistant. Be concise."
 ```
 
-Override the config location by setting `LOCALAI_CONFIG=/path/to/config.yaml`.
+Override the config location by setting `TUTAI_CONFIG=/path/to/config.yaml`.
 
 ---
 

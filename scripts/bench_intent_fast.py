@@ -4,10 +4,10 @@ Runs a labeled test set through the two-stage classifier (oMLX `choice` for
 intent, `json` schema for params) on one or more candidate models, reports
 label accuracy, params accuracy on the simple-intent subset, and per-call
 latency (p50/p95). Hits oMLX directly so per-model comparison doesn't need
-localai-server restarts.
+tutai-server restarts.
 
 Auth + URL: pulled from `~/.omlx/settings.json` via
-[localai.llm_remote.resolve_llm_backend](src/localai/llm_remote.py).
+[tutai.llm_remote.resolve_llm_backend](src/tutai/llm_remote.py).
 
 Usage:
     uv run python scripts/bench_intent_fast.py
@@ -28,15 +28,15 @@ from typing import Any
 
 import httpx
 
-from localai.config import load_config
-from localai.intent_prompts import (
+from tutai.config import load_config
+from tutai.intent_prompts import (
     ALL_INTENT_LABELS,
     CLASSIFIER_SYSTEM,
     PARAMS_SYSTEM_TEMPLATE,
     SIMPLE_INTENTS,
     stage_b_schema,
 )
-from localai.llm_remote import resolve_llm_backend
+from tutai.llm_remote import resolve_llm_backend
 
 
 # ─── Eval cases ───────────────────────────────────────────────────────────

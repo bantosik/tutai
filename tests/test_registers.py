@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from localai.registers import (
+from tutai.registers import (
     ExecContext,
     RegisterError,
     RegisterFile,

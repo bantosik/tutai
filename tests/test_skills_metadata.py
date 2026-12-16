@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from localai.skills import builtin_skills_dir, parse_skill_file, required_permissions
+from tutai.skills import builtin_skills_dir, parse_skill_file, required_permissions
 
 
 @pytest.fixture
@@ -90,7 +90,7 @@ def _write_skill(root, name: str, *, workflow: bool = False, triggers=("go",)) -
     d.mkdir(parents=True)
     trig = "".join(f"\n          - {t}" for t in triggers)
     (d / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: d\nmetadata:\n  localai:\n"
+        f"---\nname: {name}\ndescription: d\nmetadata:\n  tutai:\n"
         f"    triggers:{trig if triggers else ' []'}\n"
         f"    dispatch:\n      kind: llm\n"
         + ("      workflow: true\n" if workflow else "")
@@ -100,7 +100,7 @@ def _write_skill(root, name: str, *, workflow: bool = False, triggers=("go",)) -
 
 
 def test_a_vault_skill_is_scoped_to_its_vault(tmp_path) -> None:
-    from localai.skills import SkillRegistry
+    from tutai.skills import SkillRegistry
     builtin, vault = tmp_path / "b", tmp_path / "v"
     builtin.mkdir()
     _write_skill(vault, "class-note", workflow=True, triggers=())
@@ -114,7 +114,7 @@ def test_a_vault_skill_is_scoped_to_its_vault(tmp_path) -> None:
 
 
 def test_two_vaults_may_define_the_same_name(tmp_path) -> None:
-    from localai.skills import SkillRegistry
+    from tutai.skills import SkillRegistry
     builtin = tmp_path / "b"
     builtin.mkdir()
     a, b = tmp_path / "a", tmp_path / "bb"
@@ -131,7 +131,7 @@ def test_two_vaults_may_define_the_same_name(tmp_path) -> None:
 
 def test_a_vault_skill_never_enters_the_trigger_table(tmp_path) -> None:
     # A workflow is chosen for a destination, not spoken.
-    from localai.skills import SkillRegistry
+    from tutai.skills import SkillRegistry
     builtin = tmp_path / "b"
     builtin.mkdir()
     vault = tmp_path / "v"
@@ -142,7 +142,7 @@ def test_a_vault_skill_never_enters_the_trigger_table(tmp_path) -> None:
 
 
 def test_a_workflow_may_declare_no_triggers(tmp_path) -> None:
-    from localai.skills import parse_skill_file
+    from tutai.skills import parse_skill_file
     vault = tmp_path / "v"
     _write_skill(vault, "class-note", workflow=True, triggers=())
     skill = parse_skill_file(vault / "class-note" / "SKILL.md")
@@ -151,7 +151,7 @@ def test_a_workflow_may_declare_no_triggers(tmp_path) -> None:
 
 def test_a_non_workflow_still_requires_triggers(tmp_path) -> None:
     import pytest
-    from localai.skills import parse_skill_file
+    from tutai.skills import parse_skill_file
     vault = tmp_path / "v"
     _write_skill(vault, "plain", workflow=False, triggers=())
     with pytest.raises(ValueError, match="triggers"):
@@ -159,7 +159,7 @@ def test_a_non_workflow_still_requires_triggers(tmp_path) -> None:
 
 
 def test_workflows_lists_only_the_named_vaults_own(tmp_path) -> None:
-    from localai.skills import SkillRegistry
+    from tutai.skills import SkillRegistry
     builtin = tmp_path / "b"
     builtin.mkdir()
     a, b = tmp_path / "a", tmp_path / "bb"
@@ -191,7 +191,7 @@ def test_a_horizontal_rule_inside_frontmatter_does_not_truncate_it(tmp_path) -> 
         "name: with-a-rule\n"
         "description: A skill whose dispatch carries a markdown template.\n"
         "metadata:\n"
-        "  localai:\n"
+        "  tutai:\n"
         "    dispatch:\n"
         "      kind: llm\n"
         "      workflow: true\n"

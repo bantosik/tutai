@@ -21,8 +21,8 @@ import pytest
 
 from pathlib import Path
 
-from localai.inbox_ui import INBOX_HTML
-from localai.registers_ui import REGISTERS_HTML
+from tutai.inbox_ui import INBOX_HTML
+from tutai.registers_ui import REGISTERS_HTML
 
 PAGES = {"inbox_ui": INBOX_HTML, "registers_ui": REGISTERS_HTML}
 
@@ -57,7 +57,7 @@ def test_embedded_javascript_parses(name: str, tmp_path) -> None:
 
 # ── the Python side of the same problem ──────────────────────────────────
 
-SOURCES = [Path(__file__).parent.parent / "src" / "localai" / f
+SOURCES = [Path(__file__).parent.parent / "src" / "tutai" / f
            for f in ("inbox_ui.py", "registers_ui.py")]
 
 

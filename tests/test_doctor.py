@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from localai.doctor import (
+from tutai.doctor import (
     FAIL,
     OK,
     WARN,
@@ -25,7 +25,7 @@ from localai.doctor import (
     check_omlx_server,
 )
 
-OTOOL_OK = """/path/to/LocalAI:
+OTOOL_OK = """/path/to/Tutai:
 \t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0)
 \t/opt/homebrew/Cellar/python@3.13/3.13.15/Frameworks/Python.framework/Versions/3.13/Python (compatibility version 3.13.0)
 \t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)
@@ -87,17 +87,17 @@ def test_freshness_warns_rather_than_fails_when_opt_is_unresolvable() -> None:
 # ── identity ─────────────────────────────────────────────────────────────
 
 def test_identity_ok_for_the_scoped_bundle() -> None:
-    out = "Executable=/x/LocalAI\nIdentifier=com.localai.agent\nFormat=Mach-O thin\n"
+    out = "Executable=/x/Tutai\nIdentifier=com.tutai.agent\nFormat=Mach-O thin\n"
     assert check_bundle_identity(out).status == OK
 
 
 def test_identity_fails_if_it_reverts_to_stock_python() -> None:
     """TCC grants are keyed to the identifier — losing it silently moves the
     Microphone grant onto the global interpreter."""
-    out = "Executable=/x/LocalAI\nIdentifier=org.python.python\n"
+    out = "Executable=/x/Tutai\nIdentifier=org.python.python\n"
     r = check_bundle_identity(out)
     assert r.status == FAIL
-    assert "com.localai.agent" in r.detail
+    assert "com.tutai.agent" in r.detail
 
 
 def test_identity_fails_when_unsigned() -> None:
@@ -107,19 +107,19 @@ def test_identity_fails_when_unsigned() -> None:
 # ── agents ───────────────────────────────────────────────────────────────
 
 def test_agent_running() -> None:
-    out = "com.localai.server = {\n\tstate = running\n\tpid = 1234\n}"
-    r = check_agent("com.localai.server", out)
+    out = "com.tutai.server = {\n\tstate = running\n\tpid = 1234\n}"
+    r = check_agent("com.tutai.server", out)
     assert r.status == OK and "1234" in r.detail
 
 
 def test_agent_not_loaded() -> None:
-    r = check_agent("com.localai.server", None)
+    r = check_agent("com.tutai.server", None)
     assert r.status == FAIL and "not loaded" in r.detail
 
 
 def test_agent_loaded_but_not_running() -> None:
-    out = "com.localai.menubar = {\n\tstate = waiting\n}"
-    r = check_agent("com.localai.menubar", out)
+    out = "com.tutai.menubar = {\n\tstate = waiting\n}"
+    r = check_agent("com.tutai.menubar", out)
     assert r.status == FAIL
 
 
@@ -130,7 +130,7 @@ def test_crash_loop_detected_when_nothing_started_after_the_failure() -> None:
         "dyld[760]: Library not loaded: /opt/homebrew/Cellar/python@3.13/3.13.2/...\n"
         "  Reason: tried: '...' (no such file)\n"
     )
-    r = check_no_crash_loop("com.localai.menubar", log)
+    r = check_no_crash_loop("com.tutai.menubar", log)
     assert r.status == FAIL
 
 
@@ -145,12 +145,12 @@ def test_historical_loader_failures_are_not_a_current_crash_loop() -> None:
         "[skills] loaded 20 active skills (137 triggers): ask, dictation\n"
         "[icon] state=listening symbol=waveform\n"
     )
-    r = check_no_crash_loop("com.localai.menubar", log)
+    r = check_no_crash_loop("com.tutai.menubar", log)
     assert r.status == OK
 
 
 def test_clean_log_is_ok() -> None:
-    r = check_no_crash_loop("com.localai.server", "[timing] http GET /health 0.001s\n")
+    r = check_no_crash_loop("com.tutai.server", "[timing] http GET /health 0.001s\n")
     assert r.status == OK
 
 
@@ -161,7 +161,7 @@ def test_log_sizes_ok_under_the_ceiling() -> None:
 
 
 def test_log_sizes_warn_over_the_ceiling() -> None:
-    r = check_log_sizes({Path("/tmp/localai-app.log"): 40 * 1024 * 1024}, limit_mb=25)
+    r = check_log_sizes({Path("/tmp/tutai-app.log"): 40 * 1024 * 1024}, limit_mb=25)
     assert r.status == WARN
     assert "logscan" in r.fix
 
@@ -238,7 +238,7 @@ def test_doctor_never_reads_the_omlx_auth_block(tmp_path, monkeypatch) -> None:
     """
     import json as _json
 
-    from localai import doctor
+    from tutai import doctor
 
     SENTINEL = "omlx-SENTINEL-DO-NOT-LEAK"
     models_root = tmp_path / "models"
@@ -277,9 +277,9 @@ def test_doctor_never_reads_the_omlx_auth_block(tmp_path, monkeypatch) -> None:
 
 def test_remote_endpoint_repr_redacts_the_api_key() -> None:
     """The agents' logs live in world-readable /tmp, are never rotated, and
-    localai-logscan prints what it finds. A dataclass whose repr contains a
+    tutai-logscan prints what it finds. A dataclass whose repr contains a
     credential is one stray log call away from putting it there."""
-    from localai.llm_remote import RemoteEndpoint
+    from tutai.llm_remote import RemoteEndpoint
 
     ep = RemoteEndpoint(url="http://127.0.0.1:5555", api_key="SECRET", model="m", source="test")
     assert "SECRET" not in repr(ep)

@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from localai.config import AppConfig
-from localai.inbox import InboxStore
-from localai.workflows import _strip_fence, _when, group_by_session, render_memos
+from tutai.config import AppConfig
+from tutai.inbox import InboxStore
+from tutai.workflows import _strip_fence, _when, group_by_session, render_memos
 
 
 def memo(source: str, text: str = "x", mtime: str | None = None) -> dict:
@@ -119,7 +119,7 @@ def test_a_fence_inside_the_note_is_left_alone() -> None:
 def test_every_placeholder_the_body_uses_is_substituted() -> None:
     # {date} was missing once, so the model was left to invent a date
     # format from the transcript — and invented two across 14 notes.
-    from localai.workflows import render_prompt
+    from tutai.workflows import render_prompt
 
     body = "Title: # Zajęcia {date}\n\n{memos}\n"
     out = render_prompt(body, date="2023-10-13",
@@ -131,32 +131,32 @@ def test_every_placeholder_the_body_uses_is_substituted() -> None:
 def test_an_unknown_placeholder_is_left_alone() -> None:
     # Leaving it visible beats expanding it to empty: a prompt that says
     # {teacher} is debuggable, one that silently says nothing is not.
-    from localai.workflows import render_prompt
+    from tutai.workflows import render_prompt
     assert render_prompt("{teacher}", date="d", memos="m") == "{teacher}"
 
 
 # ── negative-space check on generated notes ──────────────────────────────
 
 def test_cyrillic_trips_the_reject_pattern() -> None:
-    from localai.workflows import rejected_by
+    from tutai.workflows import rejected_by
     note = "# Zajęcia\n\n- Pamiętać o ruchu z bioder.\n- Один из партнеров.\n"
     assert rejected_by(note, ["[Ѐ-ӿ]"]) == "[Ѐ-ӿ]"
 
 
 def test_a_clean_polish_note_passes() -> None:
-    from localai.workflows import rejected_by
+    from tutai.workflows import rejected_by
     note = "# Zajęcia\n\n- Pamiętać o ruchu z bioder. Ćwiczyliśmy ocho.\n"
     assert rejected_by(note, ["[Ѐ-ӿ]"]) is None
 
 
 def test_no_patterns_means_no_check() -> None:
-    from localai.workflows import rejected_by
+    from tutai.workflows import rejected_by
     assert rejected_by("anything at all", []) is None
 
 
 def test_a_malformed_pattern_is_reported_not_silently_skipped() -> None:
     # A check that quietly stopped checking is worse than no check.
-    from localai.workflows import rejected_by
+    from tutai.workflows import rejected_by
     assert rejected_by("text", ["[unclosed"]) is None  # reported via log, not a match
 
 
@@ -166,7 +166,7 @@ def test_prompt_version_is_derived_from_the_prompt() -> None:
     # Not declared: a hand-maintained version goes stale the first time
     # someone edits a prompt and forgets to bump it, and a stale version
     # asserts that old output is current.
-    from localai.workflows import prompt_version
+    from tutai.workflows import prompt_version
     a = prompt_version("write a class note")
     assert a == prompt_version("write a class note")
     assert a != prompt_version("write a class note, in Polish")
@@ -174,7 +174,7 @@ def test_prompt_version_is_derived_from_the_prompt() -> None:
 
 
 def test_an_item_is_current_only_at_the_recorded_prompt() -> None:
-    from localai.workflows import stage_is_current
+    from tutai.workflows import stage_is_current
     at_v1 = {"stages": {"class-note": {"prompt_version": "v1", "status": "ok"}}}
     assert stage_is_current(at_v1, "class-note", "v1") is True
     # Change the prompt and it re-selects on its own — no flag needed.
@@ -182,7 +182,7 @@ def test_an_item_is_current_only_at_the_recorded_prompt() -> None:
 
 
 def test_a_never_run_stage_is_not_current() -> None:
-    from localai.workflows import stage_is_current
+    from tutai.workflows import stage_is_current
     assert stage_is_current({"stages": {}}, "class-note", "v1") is False
     assert stage_is_current({}, "class-note", "v1") is False
 
@@ -190,14 +190,14 @@ def test_a_never_run_stage_is_not_current() -> None:
 def test_a_recorded_failure_counts_as_having_run() -> None:
     # Re-running a prompt that just refused this input, unchanged, would
     # refuse it again. Change the prompt and it becomes eligible.
-    from localai.workflows import stage_is_current
+    from tutai.workflows import stage_is_current
     item = {"stages": {"class-note": {"prompt_version": "v1", "status": "rejected"}}}
     assert stage_is_current(item, "class-note", "v1") is True
     assert stage_is_current(item, "class-note", "v2") is False
 
 
 def test_another_workflows_record_does_not_count() -> None:
-    from localai.workflows import stage_is_current
+    from tutai.workflows import stage_is_current
     item = {"stages": {"concept-extract": {"prompt_version": "v1"}}}
     assert stage_is_current(item, "class-note", "v1") is False
 
@@ -205,8 +205,8 @@ def test_another_workflows_record_does_not_count() -> None:
 # ── what a workflow may operate on ───────────────────────────────────────
 
 def _skill(**dispatch):
-    from localai.skills import Skill
-    from localai.wake_listener import CaptureProfile
+    from tutai.skills import Skill
+    from tutai.wake_listener import CaptureProfile
     return Skill(name="w", description="d", triggers=[],
                  capture=CaptureProfile(silence_s=1.0, max_s=1.0),
                  dispatch={"kind": "llm", "workflow": True, **dispatch},
@@ -228,21 +228,21 @@ def test_proposals_are_not_gated_on_which_vault_an_item_was_routed_to() -> None:
     # The correction this design turns on. Which vault a *different*
     # classifier picked must not decide what may even be considered here,
     # or the vault is back at the top deciding everything downstream.
-    from localai.workflows import proposable
+    from tutai.workflows import proposable
     skill = _skill(output="vault")
     items = [_item(vault="none"), _item(vault="tango"), _item(vault="zettlekasten")]
     assert len(proposable(items, skill)) == 3
 
 
 def test_the_gate_and_source_filters_still_apply_to_proposals() -> None:
-    from localai.workflows import proposable
+    from tutai.workflows import proposable
     skill = _skill(output="vault")
     assert proposable([_item(gate="noise")], skill) == []
     assert proposable([_item(source="skill")], skill) == []
 
 
 def test_only_library_items_are_proposable() -> None:
-    from localai.workflows import proposable
+    from tutai.workflows import proposable
     assert proposable([_item(lane="triage")], _skill(output="vault")) == []
 
 
@@ -250,7 +250,7 @@ def test_a_workflow_writing_to_the_inbox_is_never_offered_its_own_output() -> No
     # Without this a proposer reads inbox items, writes an inbox item,
     # reads that, and runs for ever. Not a config field on purpose: a
     # configurable loop guard is a footgun with a switch on it.
-    from localai.workflows import proposable
+    from tutai.workflows import proposable
     skill = _skill(select={"source": "any"}, output="inbox")
     items = [_item(source="memo"), _item(source="agent"), _item(source="skill")]
     assert {i["source"] for i in proposable(items, skill)} == {"memo", "skill"}
@@ -258,7 +258,7 @@ def test_a_workflow_writing_to_the_inbox_is_never_offered_its_own_output() -> No
 
 def test_a_vault_writing_workflow_may_be_offered_agent_items() -> None:
     # It cannot cascade: its output is a note, not an inbox item.
-    from localai.workflows import proposable
+    from tutai.workflows import proposable
     skill = _skill(select={"source": "any"}, output="vault")
     assert len(proposable([_item(source="agent")], skill)) == 1
 
@@ -266,14 +266,14 @@ def test_a_vault_writing_workflow_may_be_offered_agent_items() -> None:
 # ── running: on what was proposed ────────────────────────────────────────
 
 def test_a_workflow_runs_on_what_it_was_proposed_for() -> None:
-    from localai.workflows import selectable
+    from tutai.workflows import selectable
     skill = _skill(output="vault")
     items = [_proposed(), _item()]
     assert len(selectable(items, skill, None)) == 1
 
 
 def test_a_declined_proposal_does_not_run() -> None:
-    from localai.workflows import selectable
+    from tutai.workflows import selectable
     skill = _skill(output="vault")
     declined = _item(proposals={"w": {"proposed": False}})
     assert selectable([declined], skill, None) == []
@@ -282,12 +282,12 @@ def test_a_declined_proposal_does_not_run() -> None:
 def test_an_unproposed_item_does_not_run() -> None:
     # Nothing runs because it *could*; it runs because it was offered and
     # the offer was taken.
-    from localai.workflows import selectable
+    from tutai.workflows import selectable
     assert selectable([_item()], _skill(output="vault"), None) == []
 
 
 def test_another_workflows_proposal_does_not_count() -> None:
-    from localai.workflows import selectable
+    from tutai.workflows import selectable
     item = _item(proposals={"other": {"proposed": True}})
     assert selectable([item], _skill(output="vault"), None) == []
 
@@ -296,7 +296,7 @@ def test_a_corpus_workflow_selects_by_its_own_filter_not_by_proposals() -> None:
     # propose-vault asks what the whole homeless corpus is missing, which
     # is not a question any single memo can be asked — so it is not
     # offered per item, and falls back to its declared filter.
-    from localai.workflows import selectable
+    from tutai.workflows import selectable
     skill = _skill(propose=False, select={"vault": "none"}, output="inbox")
     items = [_item(vault="none"), _item(vault="tango")]
     got = selectable(items, skill, None)
@@ -306,9 +306,9 @@ def test_a_corpus_workflow_selects_by_its_own_filter_not_by_proposals() -> None:
 def test_proposal_version_tracks_the_description_not_the_body() -> None:
     # Editing a workflow's prompt does not change whether it applies to an
     # item; editing what it says it is, does.
-    from localai.skills import Skill
-    from localai.wake_listener import CaptureProfile
-    from localai.workflows import proposal_version
+    from tutai.skills import Skill
+    from tutai.wake_listener import CaptureProfile
+    from tutai.workflows import proposal_version
 
     def mk(desc: str, body: str) -> Skill:
         return Skill(name="w", description=desc, triggers=[],
@@ -323,14 +323,14 @@ def test_proposal_version_tracks_the_description_not_the_body() -> None:
 # ── grouping mode ────────────────────────────────────────────────────────
 
 def test_group_all_is_one_group() -> None:
-    from localai.workflows import group_items
+    from tutai.workflows import group_items
     items = [memo("20231013 182148-A.m4a"), memo("20260826 142207-B.m4a")]
     assert len(group_items(items, "all")) == 1
     assert len(group_items(items, "session")) == 2
 
 
 def test_group_all_of_nothing_is_no_groups() -> None:
-    from localai.workflows import group_items
+    from tutai.workflows import group_items
     assert group_items([], "all") == []
 
 
@@ -339,7 +339,7 @@ def test_group_all_of_nothing_is_no_groups() -> None:
 def test_group_item_is_one_per_item() -> None:
     # An idea is standalone: two recorded minutes apart are two ideas,
     # not one lesson.
-    from localai.workflows import group_items
+    from tutai.workflows import group_items
     items = [memo("20240126 221952-A.m4a"), memo("20240126 222105-B.m4a")]
     assert len(group_items(items, "item")) == 2
     assert len(group_items(items, "session")) == 1
@@ -348,19 +348,19 @@ def test_group_item_is_one_per_item() -> None:
 def test_slugify_folds_polish_diacritics() -> None:
     # The filename has to be typeable and to match the vault's existing
     # names, which are ASCII.
-    from localai.workflows import slugify
+    from tutai.workflows import slugify
     assert slugify("Pętle sprzężenia zwrotnego") == "petle-sprzezenia-zwrotnego"
     assert slugify("Żółć, ćma i łąka!") == "zolc-cma-i-laka"
 
 
 def test_slugify_never_returns_empty() -> None:
-    from localai.workflows import slugify
+    from tutai.workflows import slugify
     assert slugify("!!!") == "note"
     assert slugify("") == "note"
 
 
 def test_title_comes_from_a_heading_or_frontmatter() -> None:
-    from localai.workflows import title_of
+    from tutai.workflows import title_of
     assert title_of("# Rejestry\n\ntekst") == "Rejestry"
     assert title_of('---\ntitle: "Nowa odsłona"\n---\n') == "Nowa odsłona"
 
@@ -368,7 +368,7 @@ def test_title_comes_from_a_heading_or_frontmatter() -> None:
 def test_no_title_is_reported_rather_than_guessed() -> None:
     # Writing a file called note.md and hoping is how a vault fills with
     # files nobody can find.
-    from localai.workflows import title_of
+    from tutai.workflows import title_of
     assert title_of("just a paragraph with no heading") == ""
 
 
@@ -390,7 +390,7 @@ def _memo(ident, when, **kw):
 def test_a_click_runs_the_group_not_just_the_item(monkeypatch, tmp_path):
     """Clicking one memo from a tango class produces the note for the
     class, because `group:` is what the workflow declares it operates on."""
-    from localai import workflows
+    from tutai import workflows
 
     skill = _skill(select={"vault": "any"}, group="session", output="inbox")
     skill.name, skill.body, skill.vault = "w", "body", None
@@ -415,7 +415,7 @@ def test_a_click_cannot_run_a_workflow_that_was_not_proposed(monkeypatch, tmp_pa
     """Refused and said so. Silently writing nothing would be
     indistinguishable from a pass with nothing to do — and the difference
     matters, because one of them means the offers are decoration."""
-    from localai import workflows
+    from tutai import workflows
 
     skill = _skill(select={"vault": "any"}, group="session", output="inbox")
     skill.name, skill.body, skill.vault = "w", "body", None
@@ -433,7 +433,7 @@ def test_a_click_cannot_run_a_workflow_that_was_not_proposed(monkeypatch, tmp_pa
 # ── append: text the vault wants in the note but must not pay to write ───
 
 def _run(monkeypatch, tmp_path, skill, items, **kw):
-    from localai import workflows
+    from tutai import workflows
 
     seen = {}
     monkeypatch.setattr(workflows, "selectable", lambda *a, **k: items)
@@ -498,7 +498,7 @@ def test_reject_judges_the_model_not_the_source(monkeypatch, tmp_path):
 # ── override: a person overruling the classifier ─────────────────────────
 
 def test_override_relaxes_the_proposal_and_records_that_it_did(monkeypatch, tmp_path):
-    from localai import workflows
+    from tutai import workflows
 
     item = _memo("a", "20231013 190000")
     item["proposals"] = {"w": {"proposed": False, "version": "v"}}
@@ -513,7 +513,7 @@ def test_override_does_not_relax_the_loop_guard(tmp_path):
     """A workflow writing to the inbox may never consume an `agent` item,
     whoever asked. `proposable` is what override falls back to, so the
     guard has to live there — and it does."""
-    from localai.workflows import proposable
+    from tutai.workflows import proposable
 
     skill = _wf()
     agent = _memo("a", "20231013 190000", source="agent")
@@ -527,7 +527,7 @@ def test_the_item_fills_the_slot_the_skill_names(monkeypatch, tmp_path):
     key-points reads its material from {clipboard} and treats
     {transcript} as the command, name-concept reads the description
     straight out of {transcript}."""
-    from localai.workflows import item_slots
+    from tutai.workflows import item_slots
 
     skill = _skill(inputs=["transcript", "clipboard"], item_as="clipboard")
     assert item_slots(skill, [{"response": "the memo"}]) == {
@@ -539,7 +539,7 @@ def test_the_item_fills_the_slot_the_skill_names(monkeypatch, tmp_path):
 
 
 def test_a_workflow_that_names_no_slot_is_untouched(monkeypatch):
-    from localai.workflows import item_slots
+    from tutai.workflows import item_slots
 
     assert item_slots(_skill(inputs=["transcript"]), [{"response": "x"}]) == {}
 
@@ -577,7 +577,7 @@ def test_a_proposal_still_defaults_to_the_triage_lane(monkeypatch, tmp_path):
 def test_backend_is_a_route_not_always_a_model_id() -> None:
     """Reading it as a model id sent the literal string "haiku" to oMLX,
     which answered 404, and recorded `model: haiku` on the item."""
-    from localai.workflows import model_for
+    from tutai.workflows import model_for
 
     config = AppConfig()
     assert model_for(config, _skill(**{})) == config.models.llm_remote_model

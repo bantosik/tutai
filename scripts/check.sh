@@ -10,7 +10,7 @@
 # PostToolUse hook uses for instant per-edit feedback.
 #
 #   scripts/check.sh                        # full fast pass
-#   scripts/check.sh src/localai/app.py     # lint one file (~100ms)
+#   scripts/check.sh src/tutai/app.py     # lint one file (~100ms)
 
 set -euo pipefail
 

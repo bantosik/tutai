@@ -1,20 +1,20 @@
-# SKILL.md Specification — Migration & Extension Brief for localai
+# SKILL.md Specification — Migration & Extension Brief for tutai
 
 This document is a self-contained brief for a coding agent. It has two goals:
 
-1. Make the localai skill system **compatible with the Agent Skills open
-   standard** (SKILL.md format) so that skills authored for localai also work
+1. Make the tutai skill system **compatible with the Agent Skills open
+   standard** (SKILL.md format) so that skills authored for tutai also work
    in Claude Code, the Claude Agent SDK, Codex, Cursor, Copilot, Gemini CLI,
    OpenClaw, and any other compliant runtime.
-2. Extend localai with first-class support for **shell-class skills** —
+2. Extend tutai with first-class support for **shell-class skills** —
    skills that invoke shell commands or scripts, declare dependencies on
    external binaries, and run inside an OS-level sandbox. This is what makes
    skills like `youtube-subs` (yt-dlp wrapper), `image-resize` (ffmpeg
    wrapper), or any future tool integration possible without sacrificing
    safety.
 
-The strategy is: **standard fields stay at the top level of frontmatter, localai-
-specific fields move under `metadata.localai.*`**. Both harnesses parse the same
+The strategy is: **standard fields stay at the top level of frontmatter, tutai-
+specific fields move under `metadata.tutai.*`**. Both harnesses parse the same
 file; each ignores fields it doesn't understand. This is exactly how the
 ecosystem already handles divergence (Claude Code's `allowed-tools`, OpenClaw's
 `metadata.openclaw.*`, Codex's `agents/openai.yaml`).
@@ -88,7 +88,7 @@ description: What it does and when to use it.
 |-----------------|--------------------------------------------------------------------------------------------------|
 | `license`       | Short string. SPDX identifier recommended (e.g. `MIT`, `Apache-2.0`).                            |
 | `compatibility` | ≤ 500 chars. Free text describing environment requirements (binaries, network, OS, runtimes).    |
-| `metadata`      | Map of string → string (or nested maps). Vendor namespaces live here (`metadata.localai.*` etc.) |
+| `metadata`      | Map of string → string (or nested maps). Vendor namespaces live here (`metadata.tutai.*` etc.) |
 | `allowed-tools` | **Experimental.** Space-delimited string of tool names or tool patterns (e.g. `Bash(git:*) Read Grep`). Honoured by Claude Code and OpenClaw; silently ignored elsewhere. |
 
 ### 3.3 Body conventions
@@ -123,18 +123,18 @@ Skills are discovered from filesystem locations chosen by the host runtime:
 | Claude Code / Agent SDK| `~/.claude/skills/`            | `.claude/skills/`            |
 | Codex CLI              | `~/.codex/skills/`             | `.codex/skills/`             |
 | OpenClaw               | `~/.openclaw/skills/`          | `.openclaw/skills/`          |
-| localai (proposed)     | `~/.localai/skills/`           | `.localai/skills/`           |
+| tutai (proposed)     | `~/.tutai/skills/`           | `.tutai/skills/`           |
 
-**Recommendation for localai:** support symlinking from `.localai/skills/` to
+**Recommendation for tutai:** support symlinking from `.tutai/skills/` to
 `.claude/skills/` (and vice versa) so one source tree feeds multiple hosts.
 
 ---
 
-## 5. The localai-specific extension
+## 5. The tutai-specific extension
 
-localai's existing frontmatter uses fields the spec doesn't know about
+tutai's existing frontmatter uses fields the spec doesn't know about
 (`triggers`, `capture`, `dispatch`, `permissions`). These move under
-`metadata.localai` to keep the file spec-compliant:
+`metadata.tutai` to keep the file spec-compliant:
 
 ```yaml
 ---
@@ -142,7 +142,7 @@ name: explain-error
 description: Diagnoses errors / stack traces / logs from clipboard. Use when the user asks "wytłumacz błąd", "co to za błąd", "explain error", or pastes a stack trace.
 license: MIT
 metadata:
-  localai:
+  tutai:
     triggers:
       - "wytłumacz błąd"
       - "wyjaśnij błąd"
@@ -163,15 +163,15 @@ metadata:
 ---
 ```
 
-Naming rule: **everything under `metadata.localai` is localai-private**. Other
-runtimes ignore the whole subtree. Don't put localai logic under top-level
+Naming rule: **everything under `metadata.tutai` is tutai-private**. Other
+runtimes ignore the whole subtree. Don't put tutai logic under top-level
 keys — that would either pollute the spec namespace or get stripped by strict
 validators.
 
 ### 5.1 Naming change
 
 The spec requires `name` to match the regex `^[a-z0-9]+(-[a-z0-9]+)*$` and
-match the parent directory. localai's current `explain_error` (snake_case)
+match the parent directory. tutai's current `explain_error` (snake_case)
 should become `explain-error` (kebab-case) on disk and in frontmatter.
 
 If backwards compatibility matters, the harness can keep accepting underscores
@@ -179,11 +179,11 @@ internally but normalise to hyphens at the file-system boundary.
 
 ### 5.2 Description rewrite
 
-localai's current description ("Wyjaśnia błąd / stack trace / log ze schowka...")
+tutai's current description ("Wyjaśnia błąd / stack trace / log ze schowka...")
 is fine but spec-style descriptions also encode **when to use**. Fold the
 trigger phrases into the description so the field carries its weight during
-LLM-based routing. Keep the `triggers` array under `metadata.localai` for
-exact-match dispatch in localai's own harness.
+LLM-based routing. Keep the `triggers` array under `metadata.tutai` for
+exact-match dispatch in tutai's own harness.
 
 ### 5.3 Execution surfaces (`dispatch.kind`)
 
@@ -204,14 +204,14 @@ Supported values:
 Notes:
 
 - `kind: llm` is the cheapest path. No subprocess, no sandbox, no dep check.
-  All current localai skills are `kind: llm`.
+  All current tutai skills are `kind: llm`.
 - `kind: shell` and `kind: python` are **deterministic execution** — the
   command or script is fixed, the LLM is not in the loop at run time. Use
   when the operation is well-defined and you want microsecond predictability.
 - `kind: agent` is **non-deterministic execution** — the harness hands the
   body to an LLM and lets it choose what to run. Use when the operation
   branches on user input or runtime conditions. This is what Claude Code
-  does for every skill; localai uses it as one option among several.
+  does for every skill; tutai uses it as one option among several.
 
 The execution surface is a runtime concern. The body of a `kind: shell` skill
 can still document the command in natural language for a future `kind: agent`
@@ -221,15 +221,15 @@ fork of the same skill — they share the same SKILL.md if written carefully.
 
 Skills with `kind: shell`, `python`, or `agent` typically need binaries or
 packages on the host. The spec deliberately doesn't standardise this
-(`compatibility` is free-text). localai adopts a declarative manifest under
-`metadata.localai.requires` and `.install`, modeled on OpenClaw.
+(`compatibility` is free-text). tutai adopts a declarative manifest under
+`metadata.tutai.requires` and `.install`, modeled on OpenClaw.
 
 ```yaml
 metadata:
-  localai:
+  tutai:
     requires:
       bins: [yt-dlp, ffmpeg]      # binaries that must be on PATH
-      env: [LOCALAI_OUTPUT_DIR]   # env vars that must be set
+      env: [TUTAI_OUTPUT_DIR]   # env vars that must be set
       python: ">=3.10"            # optional Python version constraint
     install:
       - kind: uv
@@ -254,7 +254,7 @@ Semantics:
 - `requires.env` — every entry must be non-empty in the harness's
   environment at load time. Missing env vars block activation.
 - `requires.python` — PEP 440 version constraint against the harness's
-  Python interpreter (the one running localai itself). Use sparingly;
+  Python interpreter (the one running tutai itself). Use sparingly;
   prefer pinning Python at the harness level.
 - `install` — array of resolution steps. The harness picks the first step
   whose `kind` is supported on the current OS (e.g. `brew` on macOS,
@@ -265,7 +265,7 @@ Supported `install.kind` values:
 
 | `kind`   | Fields                | Default `isolated` | Notes                                                    |
 |----------|-----------------------|--------------------|----------------------------------------------------------|
-| `uv`     | `package`, `bins`     | `true`             | Per-tool venv under `$LOCALAI_TOOL_DIR`. **Preferred.**  |
+| `uv`     | `package`, `bins`     | `true`             | Per-tool venv under `$TUTAI_TOOL_DIR`. **Preferred.**  |
 | `pipx`   | `package`, `bins`     | `true`             | Equivalent to uv. Use if uv isn't available.             |
 | `pip`    | `package`, `bins`     | `false`            | `pip install --user`. Pollutes `~/.local/`.              |
 | `brew`   | `formula`, `bins`     | `false` (locked)   | macOS/Linuxbrew. Cannot be isolated reliably.            |
@@ -303,30 +303,30 @@ setup, not a per-invocation operation. Concretely:
 
 | Install kind | Where the binary lives                                        |
 |--------------|---------------------------------------------------------------|
-| `uv` (isolated)  | `${LOCALAI_TOOL_DIR}/<tool>/.venv/` + shim in `${LOCALAI_TOOL_DIR}/bin/` |
+| `uv` (isolated)  | `${TUTAI_TOOL_DIR}/<tool>/.venv/` + shim in `${TUTAI_TOOL_DIR}/bin/` |
 | `pipx` (isolated)| `~/.local/share/pipx/venvs/<tool>/` + shim in `~/.local/bin/`           |
 | `pip --user`     | `~/.local/bin/<tool>` (no venv, deps go to `~/.local/lib/pythonX.Y/`)   |
 | `brew`           | `/opt/homebrew/bin/<tool>` (Apple Silicon) or `/usr/local/bin/`         |
 | `apt`            | `/usr/bin/<tool>` or `/usr/local/bin/<tool>`                            |
 
 The harness caches the resolved binary paths for the lifetime of its
-process. A `localai doctor` command forces re-validation (use after manual
+process. A `tutai doctor` command forces re-validation (use after manual
 uninstalls). Do **not** re-run `shutil.which` for every skill on every
 routing decision — for 20+ skills with multiple bins each, this adds up.
 
-#### 5.4.2 The `LOCALAI_TOOL_DIR` convention
+#### 5.4.2 The `TUTAI_TOOL_DIR` convention
 
-To keep localai-installed tools out of the user's global PATH, isolated
-installs target a localai-owned directory:
+To keep tutai-installed tools out of the user's global PATH, isolated
+installs target a tutai-owned directory:
 
 ```
-LOCALAI_TOOL_DIR = ${HOME}/.localai/tools   # default; overridable by env var
+TUTAI_TOOL_DIR = ${HOME}/.tutai/tools   # default; overridable by env var
 ```
 
 Layout under this directory:
 
 ```
-~/.localai/tools/
+~/.tutai/tools/
 ├── bin/                # shims/symlinks for every isolated tool
 │   ├── yt-dlp          # → ../yt-dlp/.venv/bin/yt-dlp
 │   └── pandoc          # → (if installed via uv)
@@ -338,15 +338,15 @@ Layout under this directory:
 
 Implementation:
 
-- `kind: uv` runs `UV_TOOL_DIR=${LOCALAI_TOOL_DIR} uv tool install <package>`.
+- `kind: uv` runs `UV_TOOL_DIR=${TUTAI_TOOL_DIR} uv tool install <package>`.
   uv handles the venv creation and shim generation automatically.
-- `kind: pipx` runs `PIPX_HOME=${LOCALAI_TOOL_DIR} PIPX_BIN_DIR=${LOCALAI_TOOL_DIR}/bin pipx install <package>`.
+- `kind: pipx` runs `PIPX_HOME=${TUTAI_TOOL_DIR} PIPX_BIN_DIR=${TUTAI_TOOL_DIR}/bin pipx install <package>`.
 - `kind: pip` with `isolated: true` is **rejected** by the harness with a
   validation error. Bare `pip install --user` doesn't support per-tool
   isolation; if you want isolation, use `uv` or `pipx`.
 
-Blowing away the entire localai tool installation is `rm -rf
-~/.localai/tools`. Non-isolated installs (brew, apt) are out of scope for
+Blowing away the entire tutai tool installation is `rm -rf
+~/.tutai/tools`. Non-isolated installs (brew, apt) are out of scope for
 this cleanup — they're system-level and must be uninstalled via their
 native package manager.
 
@@ -357,10 +357,10 @@ When the harness launches a sandboxed subprocess for a `kind: shell` or
 default composition:
 
 ```
-PATH = ${LOCALAI_TOOL_DIR}/bin : /usr/bin : /bin
+PATH = ${TUTAI_TOOL_DIR}/bin : /usr/bin : /bin
 ```
 
-`${LOCALAI_TOOL_DIR}/bin` goes **first** so that a localai-installed
+`${TUTAI_TOOL_DIR}/bin` goes **first** so that a tutai-installed
 `yt-dlp` wins over a user-installed `yt-dlp` elsewhere on PATH. This is
 deliberate — a skill that declares `yt-dlp 2025.05.01` via `kind: uv`
 should not silently get the user's `yt-dlp 2024.12.01` from `~/.local/bin/`
@@ -373,8 +373,8 @@ and the harness adds the appropriate system path to the sandbox PATH at
 exec time.
 
 **Optional further isolation (per-skill PATH):** instead of exposing the
-whole `${LOCALAI_TOOL_DIR}/bin` directory, the harness can build a
-skill-specific symlink farm in `/tmp/localai-${SKILL_NAME}/bin/` containing
+whole `${TUTAI_TOOL_DIR}/bin` directory, the harness can build a
+skill-specific symlink farm in `/tmp/tutai-${SKILL_NAME}/bin/` containing
 only the binaries declared in `requires.bins`. This means a compromised
 `youtube-subs` can't reach for `jq` even if jq is installed for another
 skill. Cost: small extra setup time per invocation. Recommended for skills
@@ -385,15 +385,15 @@ for skills with fully constrained inputs like a hardcoded yt-dlp template.
 
 `kind: shell`, `python`, and `agent` skills run subprocesses. Those
 subprocesses must be sandboxed by default. The sandbox config lives at
-`metadata.localai.sandbox`:
+`metadata.tutai.sandbox`:
 
 ```yaml
 metadata:
-  localai:
+  tutai:
     sandbox:
       writable_paths:
-        - "${LOCALAI_OUTPUT_DIR}"
-        - "/tmp/localai-${SKILL_NAME}"
+        - "${TUTAI_OUTPUT_DIR}"
+        - "/tmp/tutai-${SKILL_NAME}"
       readable_paths:
         - "${HOME}/Documents"
       network:
@@ -407,7 +407,7 @@ metadata:
 Semantics:
 
 - **`writable_paths`** — the *only* paths the subprocess can write to.
-  Variable substitution from env vars (`${LOCALAI_OUTPUT_DIR}`) and built-in
+  Variable substitution from env vars (`${TUTAI_OUTPUT_DIR}`) and built-in
   tokens (`${SKILL_NAME}`, `${HOME}`). All other writes fail.
 - **`readable_paths`** — additional read access beyond the skill's own
   directory. Omit if not needed; reading from the skill bundle itself is
@@ -448,14 +448,14 @@ patterns:
    Cowork's model — the mount is the blast radius. Simple, no extra step.
 
 2. **Staging + publish** (recommended when the target is sensitive or
-   shared): subprocess writes to `/tmp/localai-${SKILL_NAME}/`, then a
+   shared): subprocess writes to `/tmp/tutai-${SKILL_NAME}/`, then a
    harness-level post-step (`dispatch.publish_to`) moves files to the real
    target with user confirmation. This is Claude Code's `/mnt/user-data/outputs`
    model. Adds latency, but the publish step is a known narrow action that
    the harness fully controls.
 
 For yt-dlp into `~/Videos`, direct mount is fine — the user explicitly
-opted in by configuring `LOCALAI_OUTPUT_DIR=~/Videos`, and the network
+opted in by configuring `TUTAI_OUTPUT_DIR=~/Videos`, and the network
 allowlist already constrains what content can land there.
 
 ---
@@ -466,7 +466,7 @@ Execute these in order. Each is a discrete commit.
 
 ### Task 1: Filesystem layout
 
-For each existing localai skill:
+For each existing tutai skill:
 1. Create a directory named after the skill (kebab-case) under
    `skills/` (or wherever the project keeps them).
 2. Move the existing skill content into `SKILL.md` inside that directory.
@@ -478,19 +478,19 @@ For each `SKILL.md`:
 1. Ensure `name` matches the directory name and the kebab-case regex.
 2. Rewrite `description` to include both what and when (≤ 1024 chars).
 3. Move `triggers`, `capture`, `dispatch`, `permissions` (and any future
-   localai-specific keys) under `metadata.localai`.
+   tutai-specific keys) under `metadata.tutai`.
 4. Add `license` if known.
 5. Validate that no `<` or `>` characters appear in frontmatter values.
 
 ### Task 3: Harness changes (discovery + parsing)
 
-Update the localai harness to:
-1. Discover skills by walking `~/.localai/skills/*/SKILL.md` and
-   `<project>/.localai/skills/*/SKILL.md`.
+Update the tutai harness to:
+1. Discover skills by walking `~/.tutai/skills/*/SKILL.md` and
+   `<project>/.tutai/skills/*/SKILL.md`.
 2. Parse YAML frontmatter using a standard parser (PyYAML, ruamel.yaml).
 3. Read `name`, `description` from the top level; read
    `triggers`, `capture`, `dispatch`, `permissions`, `requires`, `install`,
-   `sandbox` from `metadata.localai`.
+   `sandbox` from `metadata.tutai`.
 4. Fail loudly if a SKILL.md is missing required fields, with a pointer to
    <https://agentskills.io/specification>.
 
@@ -498,11 +498,11 @@ Update the localai harness to:
 
 At skill load time (not invocation time), for every skill with `requires`:
 1. Resolve `requires.bins` via `shutil.which` (or equivalent), checking
-   `${LOCALAI_TOOL_DIR}/bin` first, then system paths. Resolve
+   `${TUTAI_TOOL_DIR}/bin` first, then system paths. Resolve
    `requires.env` via `os.environ`. Resolve `requires.python` via
    `packaging.version` against the harness's interpreter.
 2. Cache resolved binary paths for the lifetime of the harness process.
-   Expose a `localai doctor` command that forces re-validation.
+   Expose a `tutai doctor` command that forces re-validation.
 3. If anything is missing and `install` is present, prompt the user once:
    "Skill `<name>` needs `<missing>`. Install via `<install kind>`
    (isolated: <true|false>)? [Y/n]". Include the `isolated` flag in the
@@ -519,17 +519,17 @@ At skill load time (not invocation time), for every skill with `requires`:
    locked (brew, apt, npm, system).
 
 Install commands per `kind`:
-- `uv` (isolated, default) → `UV_TOOL_DIR=${LOCALAI_TOOL_DIR} uv tool install <package>`
+- `uv` (isolated, default) → `UV_TOOL_DIR=${TUTAI_TOOL_DIR} uv tool install <package>`
 - `uv` (isolated: false)   → `uv tool install <package>` (lands in user's default uv tool dir)
-- `pipx` (isolated)        → `PIPX_HOME=${LOCALAI_TOOL_DIR} PIPX_BIN_DIR=${LOCALAI_TOOL_DIR}/bin pipx install <package>`
+- `pipx` (isolated)        → `PIPX_HOME=${TUTAI_TOOL_DIR} PIPX_BIN_DIR=${TUTAI_TOOL_DIR}/bin pipx install <package>`
 - `pip`                    → `pip install --user --break-system-packages <package>`
 - `brew`                   → `brew install <formula>`
 - `apt`                    → `sudo apt-get install -y <package>` (prompt for sudo separately)
 - `npm`                    → `npm install -g <package>`
 
-Default `LOCALAI_TOOL_DIR` is `${HOME}/.localai/tools`. The harness must
+Default `TUTAI_TOOL_DIR` is `${HOME}/.tutai/tools`. The harness must
 ensure this directory and its `bin/` subdirectory exist before the first
-isolated install. The harness must also expose `LOCALAI_TOOL_DIR` as an
+isolated install. The harness must also expose `TUTAI_TOOL_DIR` as an
 environment variable to every shell-class skill at execution time, so
 skills that reference it in `sandbox.writable_paths` or `dispatch.command`
 can resolve it.
@@ -538,21 +538,21 @@ can resolve it.
 
 For every `dispatch.kind` in `{shell, python, agent}`, the harness must
 wrap the subprocess in an OS-level sandbox derived from
-`metadata.localai.sandbox`:
+`metadata.tutai.sandbox`:
 
 1. **Variable substitution**: expand `${HOME}`, `${SKILL_NAME}`,
-   `${LOCALAI_TOOL_DIR}`, `${LOCALAI_OUTPUT_DIR}`, and any other env vars
+   `${TUTAI_TOOL_DIR}`, `${TUTAI_OUTPUT_DIR}`, and any other env vars
    referenced in `writable_paths` / `readable_paths`. Reject any path that
    doesn't resolve to an absolute path the user can access.
 2. **PATH composition**: build the sandbox subprocess's `PATH` env var
-   explicitly. Default: `${LOCALAI_TOOL_DIR}/bin:/usr/bin:/bin`. Do NOT
+   explicitly. Default: `${TUTAI_TOOL_DIR}/bin:/usr/bin:/bin`. Do NOT
    inherit the harness's PATH wholesale — `~/.local/bin` and other
    user-controlled paths are excluded by default. For each non-isolated
    install kind a skill declared, add the appropriate system path
    (`/opt/homebrew/bin` for brew on Apple Silicon, `/usr/local/bin` for
-   brew on Intel/Linuxbrew, etc.). Bind-mount `${LOCALAI_TOOL_DIR}/bin`
+   brew on Intel/Linuxbrew, etc.). Bind-mount `${TUTAI_TOOL_DIR}/bin`
    into the sandbox as read-only.
-3. **Optional: per-skill PATH isolation**. Build a `/tmp/localai-${SKILL_NAME}/bin/`
+3. **Optional: per-skill PATH isolation**. Build a `/tmp/tutai-${SKILL_NAME}/bin/`
    symlink farm containing only the binaries in `requires.bins`, and use
    that as the sole PATH entry instead of the full tool dir. Recommended
    for skills processing untrusted input.
@@ -602,14 +602,14 @@ downstream runtimes.
 
 ### Task 5: Cross-runtime symlinks (optional)
 
-Provide a make target that symlinks `.localai/skills` ↔ `.claude/skills` so
+Provide a make target that symlinks `.tutai/skills` ↔ `.claude/skills` so
 the same skill files load under both runtimes:
 
 ```bash
-ln -s "$PWD/.localai/skills" "$HOME/.claude/skills/localai"
+ln -s "$PWD/.tutai/skills" "$HOME/.claude/skills/tutai"
 ```
 
-This is the cheapest possible interop test: if a skill works in localai and
+This is the cheapest possible interop test: if a skill works in tutai and
 fails in Claude Code, the divergence is in the harness, not the file.
 
 ---
@@ -618,7 +618,7 @@ fails in Claude Code, the divergence is in the harness, not the file.
 
 ### 7.1 LLM-only: `explain_error` → `explain-error`
 
-**Before** (current localai format, monolithic file at `skills/explain_error.md`):
+**Before** (current tutai format, monolithic file at `skills/explain_error.md`):
 
 ```yaml
 ---
@@ -654,7 +654,7 @@ name: explain-error
 description: Diagnoses an error, stack trace, or log line from the clipboard and returns a 2-3 sentence diagnosis plus suggested fix. Use when the user says "wytłumacz błąd", "wyjaśnij błąd", "co to za błąd", "explain error", or "what is this error", or has just copied a stack trace to the clipboard.
 license: MIT
 metadata:
-  localai:
+  tutai:
     triggers:
       - "wytłumacz błąd"
       - "wyjaśnij błąd"
@@ -695,7 +695,7 @@ What changed:
 - `name`: underscore → hyphen.
 - `description`: rewritten to encode both what and when in one field. Keeps
   Polish keywords for LLM routing.
-- localai-specific fields moved under `metadata.localai`.
+- tutai-specific fields moved under `metadata.tutai`.
 - Added `license`.
 - Body unchanged.
 - No `requires`, `install`, or `sandbox` blocks — `kind: llm` doesn't run
@@ -722,7 +722,7 @@ description: Downloads English auto-generated subtitles for a YouTube video as S
 license: MIT
 compatibility: Requires yt-dlp and network access to youtube.com.
 metadata:
-  localai:
+  tutai:
     triggers:
       - "ściągnij napisy"
       - "pobierz napisy"
@@ -741,7 +741,7 @@ metadata:
           --sleep-subtitles 3 \
           --skip-download --write-auto-subs --sub-langs "en.*" \
           --convert-subs srt \
-          -o "${LOCALAI_OUTPUT_DIR}/%(title)s.%(ext)s" \
+          -o "${TUTAI_OUTPUT_DIR}/%(title)s.%(ext)s" \
           "{url}"
       output: notification
     permissions:
@@ -751,12 +751,12 @@ metadata:
       - notify
     requires:
       bins: [yt-dlp]
-      env: [LOCALAI_OUTPUT_DIR]
+      env: [TUTAI_OUTPUT_DIR]
     install:
       - kind: uv
         package: yt-dlp
         bins: [yt-dlp]
-        # isolated: true (default for uv) — installs to ${LOCALAI_TOOL_DIR}/yt-dlp/
+        # isolated: true (default for uv) — installs to ${TUTAI_TOOL_DIR}/yt-dlp/
         # so it doesn't collide with a user's project-level yt-dlp.
       - kind: pipx
         package: yt-dlp
@@ -769,8 +769,8 @@ metadata:
         # last resort on macOS without uv/pipx; pollutes /opt/homebrew.
     sandbox:
       writable_paths:
-        - "${LOCALAI_OUTPUT_DIR}"
-        - "/tmp/localai-youtube-subs"
+        - "${TUTAI_OUTPUT_DIR}"
+        - "/tmp/tutai-youtube-subs"
       network:
         allow:
           - youtube.com
@@ -792,7 +792,7 @@ A single YouTube URL, captured from clipboard or voice transcript.
 
 ## Output
 
-An `.srt` file in `${LOCALAI_OUTPUT_DIR}`, named after the video title.
+An `.srt` file in `${TUTAI_OUTPUT_DIR}`, named after the video title.
 A notification is sent on success or failure.
 
 ## Behaviour notes
@@ -826,7 +826,7 @@ What this skill demonstrates:
   harness at load time.
 - **`install`** offers three resolution paths; harness picks first supported.
 - **`dispatch.command`** is a template with `{url}` substitution from
-  `dispatch.inputs`. Env vars (`${LOCALAI_OUTPUT_DIR}`) are also substituted.
+  `dispatch.inputs`. Env vars (`${TUTAI_OUTPUT_DIR}`) are also substituted.
 - **`sandbox.network.allow`** is tight: only YouTube and its CDN. yt-dlp
   has `--exec` for arbitrary post-download shell, but with no network beyond
   the allowlist and writes confined to two paths, the blast radius is bounded.
@@ -841,7 +841,7 @@ What this skill deliberately doesn't do:
   command with one variable; an agent loop would be overhead. Reserve
   `agent` for skills where the LLM genuinely needs to decide what to run.
 - It does NOT add a `dispatch.publish_to` staging step. The user's
-  `LOCALAI_OUTPUT_DIR` is the intended target; direct write is fine. Use
+  `TUTAI_OUTPUT_DIR` is the intended target; direct write is fine. Use
   staging for shared or sensitive targets, not personal media dirs.
 - It does NOT install yt-dlp silently on first invocation. If the harness
   detects yt-dlp missing at skill load, it prompts the user once and
@@ -861,14 +861,14 @@ Before considering a SKILL.md complete:
 - [ ] `description` is 1–1024 characters and includes when-to-use signal.
 - [ ] No `<` or `>` in any frontmatter value.
 - [ ] If `allowed-tools` present, it's a space-delimited string (not a list).
-- [ ] localai-specific fields are under `metadata.localai`, not at the top level.
+- [ ] tutai-specific fields are under `metadata.tutai`, not at the top level.
 - [ ] Body is under 500 lines / 5000 tokens; longer material moved to `references/`.
 - [ ] All in-body file references use relative paths from skill root.
-- [ ] `skills-ref validate` passes (or the equivalent localai validator).
+- [ ] `skills-ref validate` passes (or the equivalent tutai validator).
 
 **Shell-class skills (`dispatch.kind` in `{shell, python, agent}`):**
 
-- [ ] `metadata.localai.sandbox` block is present. No silent unsandboxed
+- [ ] `metadata.tutai.sandbox` block is present. No silent unsandboxed
       execution.
 - [ ] `sandbox.writable_paths` is the minimum needed — no `${HOME}` alone,
       no `/`, no `/tmp` without skill-scoped subdir.
@@ -899,7 +899,7 @@ Before considering a SKILL.md complete:
 
 ## 9. Compatibility matrix (what survives across runtimes)
 
-| Field                        | localai | Claude Code | Codex | Cursor | OpenClaw | Copilot |
+| Field                        | tutai | Claude Code | Codex | Cursor | OpenClaw | Copilot |
 |------------------------------|---------|-------------|-------|--------|----------|---------|
 | `name`                       | ✓       | ✓           | ✓     | ✓      | ✓        | ✓       |
 | `description`                | ✓       | ✓           | ✓     | ✓      | ✓        | ✓       |
@@ -907,7 +907,7 @@ Before considering a SKILL.md complete:
 | `compatibility`              | ✓       | ✓           | ✓     | ✓      | ✓        | ✓       |
 | `metadata.*` (vendor ns)     | ✓       | ignored*    | ignored* | ignored* | partial | ignored* |
 | `allowed-tools`              | ignored | ✓           | ignored | ignored | ✓        | ignored |
-| `metadata.localai.*`         | ✓       | ignored     | ignored | ignored | ignored  | ignored |
+| `metadata.tutai.*`         | ✓       | ignored     | ignored | ignored | ignored  | ignored |
 
 *"ignored" here means the field is preserved by the parser but not acted on.
 
@@ -930,7 +930,7 @@ body works everywhere. Everything else is a runtime-specific enhancement.
 - `@anthropic-ai/sandbox-runtime` (MIT-licensed reusable sandbox runtime):
   <https://www.npmjs.com/package/@anthropic-ai/sandbox-runtime>
 - OpenClaw `metadata.openclaw` extension (reference for the `requires` +
-  `install` schema localai adopts): <https://github.com/openclaw/clawhub/blob/main/docs/skill-format.md>
+  `install` schema tutai adopts): <https://github.com/openclaw/clawhub/blob/main/docs/skill-format.md>
 
 ---
 

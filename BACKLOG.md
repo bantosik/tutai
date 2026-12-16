@@ -8,13 +8,13 @@ Working end to end. Annotation runs itself; generation is manual by
 design (see CLAUDE.md > Workflows for why):
 
 ```
-iPhone → vmfetch → vmtranscribe → localai-ingest → localai-workflow triage
+iPhone → vmfetch → vmtranscribe → tutai-ingest → tutai-workflow triage
                                                      ↓  vault + gate annotated
-                                                   localai-workflow propose
+                                                   tutai-workflow propose
                                                      ↓  offers annotated on the item
 ─────────────────────────────────── one 15-minute timer, unattended ────
                                                      ↓  by hand, still
-                                                   localai-workflow <name>
+                                                   tutai-workflow <name>
                                                    note in a vault, one commit per run
 ```
 
@@ -111,7 +111,7 @@ Sketch:
   `coremltools`. The architecture is small (~2 conv layers + GRU); should fit
   on ANE without falling back to CPU.
 - Wrap the converted model in a small Python helper using `coremltools`'
-  prediction API; replace the call inside [wake_listener.py](src/localai/wake_listener.py).
+  prediction API; replace the call inside [wake_listener.py](src/tutai/wake_listener.py).
 - Bench: ANE power draw vs CPU at idle (most of the time mic is silent).
   Most savings come from VAD-gating wake-word inference in the first place
   (already done) — the marginal ANE win may be smaller than expected on

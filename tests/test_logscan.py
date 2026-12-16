@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from localai.logscan import (
+from tutai.logscan import (
     BENIGN,
     LOOP_THRESHOLD,
     is_benign,
@@ -75,14 +75,14 @@ def test_allowlist_survives_the_timestamp_prefix() -> None:
     allowlist anchored naively on `^`, adding timestamps would silently
     disable all of it."""
     bare = "[wake] score=0.42 (threshold=0.50)"
-    stamped = "2026-08-28 15:33:30,438 [INFO] localai.wake_listener: " + bare
+    stamped = "2026-08-28 15:33:30,438 [INFO] tutai.wake_listener: " + bare
     assert is_benign(bare) and is_benign(stamped)
     assert strip_timestamp(stamped) == bare
     assert normalise(bare) == normalise(stamped)
 
 
 def test_timestamped_novel_error_still_surfaces() -> None:
-    assert not is_benign("2026-08-28 15:33:30,438 [ERROR] localai.app: new failure")
+    assert not is_benign("2026-08-28 15:33:30,438 [ERROR] tutai.app: new failure")
 
 
 def test_routine_log_levels_are_filtered_by_level_not_by_text() -> None:
@@ -90,18 +90,18 @@ def test_routine_log_levels_are_filtered_by_level_not_by_text() -> None:
     the level rather than the message means a *new* INFO message needs no new
     allowlist entry — while nothing at WARNING or above can ever be filtered
     this way, so a real failure cannot slip through."""
-    assert is_benign("2026-08-28 15:39:55,935 [INFO] localai.server: server ready")
-    assert is_benign("2026-08-28 15:39:55,935 [DEBUG] localai.x: chatty detail")
+    assert is_benign("2026-08-28 15:39:55,935 [INFO] tutai.server: server ready")
+    assert is_benign("2026-08-28 15:39:55,935 [DEBUG] tutai.x: chatty detail")
 
 
 @pytest.mark.parametrize("level", ["WARNING", "ERROR", "CRITICAL"])
 def test_problem_levels_are_never_auto_filtered(level: str) -> None:
-    line = f"2026-08-28 15:39:55,935 [{level}] localai.app: trouble"
+    line = f"2026-08-28 15:39:55,935 [{level}] tutai.app: trouble"
     assert not is_benign(line), f"{level} must never be filtered by level"
 
 
 def test_log_level_extraction() -> None:
-    assert log_level("2026-08-28 15:39:55,935 [INFO] localai.server: x") == "INFO"
+    assert log_level("2026-08-28 15:39:55,935 [INFO] tutai.server: x") == "INFO"
     assert log_level("[wake] score=0.42") is None
 
 

@@ -13,9 +13,9 @@ import numpy as np
 import pytest
 import sounddevice as sd
 
-from localai import buttons, wake_listener
-from localai.buttons import Binding, ButtonMap, parse_binding
-from localai.wake_listener import S_ARMED, S_LISTENING, S_PAUSED, S_STOPPED, CaptureProfile, TriggerMatch
+from tutai import buttons, wake_listener
+from tutai.buttons import Binding, ButtonMap, parse_binding
+from tutai.wake_listener import S_ARMED, S_LISTENING, S_PAUSED, S_STOPPED, CaptureProfile, TriggerMatch
 from tests.helpers import FakeStream, make_listener
 
 # ── parse_binding ────────────────────────────────────────────────────────

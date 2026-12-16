@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import pytest
 
-from localai.config import AppConfig
-from localai.models import (
+from tutai.config import AppConfig
+from tutai.models import (
     configured_piper_voice,
     piper_urls,
     provision_models,
@@ -60,7 +60,7 @@ def test_unparseable_voice_ids_are_rejected(bad: str) -> None:
 
 def test_voice_is_read_from_the_configured_path() -> None:
     cfg = AppConfig()
-    cfg.models.tts_model = "~/.local/share/localai/models/pl_PL-gosia-medium.onnx"
+    cfg.models.tts_model = "~/.local/share/tutai/models/pl_PL-gosia-medium.onnx"
     assert configured_piper_voice(cfg) == "pl_PL-gosia-medium"
 
 
@@ -89,7 +89,7 @@ def test_downloads_the_configured_voice_to_the_configured_path(tmp_path, monkeyp
         calls.append((url, str(dest)))
         dest.write_text("stub")
 
-    monkeypatch.setattr("localai.models.download_file", fake_download)
+    monkeypatch.setattr("tutai.models.download_file", fake_download)
     cfg = _cfg(tmp_path)
 
     assert provision_models(cfg) == 0
@@ -109,7 +109,7 @@ def test_existing_files_are_not_redownloaded(tmp_path, monkeypatch) -> None:
 
     calls: list[str] = []
     monkeypatch.setattr(
-        "localai.models.download_file",
+        "tutai.models.download_file",
         lambda url, dest, desc="": calls.append(url),
     )
     assert provision_models(cfg) == 0
@@ -120,7 +120,7 @@ def test_a_bad_voice_id_is_a_reported_failure_not_a_crash(tmp_path, monkeypatch)
     cfg = _cfg(tmp_path)
     cfg.models.tts_model = str(tmp_path / "not-a-voice.onnx")
     monkeypatch.setattr(
-        "localai.models.download_file",
+        "tutai.models.download_file",
         lambda url, dest, desc="": pytest.fail("must not attempt a download"),
     )
     assert provision_models(cfg) == 1
@@ -132,7 +132,7 @@ def test_download_failure_is_counted_not_raised(tmp_path, monkeypatch) -> None:
     def boom(url, dest, desc=""):
         raise OSError("network down")
 
-    monkeypatch.setattr("localai.models.download_file", boom)
+    monkeypatch.setattr("tutai.models.download_file", boom)
     assert provision_models(_cfg(tmp_path)) == 2
 
 
@@ -140,7 +140,7 @@ def test_no_llm_is_ever_downloaded(tmp_path, monkeypatch, capsys) -> None:
     """The local GGUF path is deprecated. Provisioning must never pull a
     multi-gigabyte LLM again — oMLX owns that, and it is only reported."""
     monkeypatch.setattr(
-        "localai.models.download_file",
+        "tutai.models.download_file",
         lambda url, dest, desc="": dest.write_text("stub"),
     )
     provision_models(_cfg(tmp_path))
@@ -150,7 +150,7 @@ def test_no_llm_is_ever_downloaded(tmp_path, monkeypatch, capsys) -> None:
     # …but the models oMLX must supply are named, so the report is complete.
     assert "Qwen2.5-32B-Instruct-4bit" in out
     assert "gemma-4-e4b-it-4bit" in out
-    assert "localai-doctor" in out
+    assert "tutai-doctor" in out
 
 
 # ── the shipped example config must be followable ────────────────────────
@@ -160,18 +160,18 @@ def _example_config():
     import os
     from pathlib import Path
 
-    from localai.config import load_config
+    from tutai.config import load_config
 
     example = Path(__file__).resolve().parents[1] / "config.example.yaml"
-    old = os.environ.get("LOCALAI_CONFIG")
-    os.environ["LOCALAI_CONFIG"] = str(example)
+    old = os.environ.get("TUTAI_CONFIG")
+    os.environ["TUTAI_CONFIG"] = str(example)
     try:
         return load_config()
     finally:
         if old is None:
-            os.environ.pop("LOCALAI_CONFIG", None)
+            os.environ.pop("TUTAI_CONFIG", None)
         else:
-            os.environ["LOCALAI_CONFIG"] = old
+            os.environ["TUTAI_CONFIG"] = old
 
 
 def test_example_config_parses() -> None:

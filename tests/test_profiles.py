@@ -15,8 +15,8 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from localai import doctor, server
-from localai.config import PROFILES, AppConfig, _dict_to_config, load_config
+from tutai import doctor, server
+from tutai.config import PROFILES, AppConfig, _dict_to_config, load_config
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.yaml"
 
@@ -66,7 +66,7 @@ def test_unknown_profile_is_an_error_not_a_silent_default() -> None:
 
 
 def test_shipped_example_is_the_small_profile(monkeypatch) -> None:
-    monkeypatch.setenv("LOCALAI_CONFIG", str(EXAMPLE))
+    monkeypatch.setenv("TUTAI_CONFIG", str(EXAMPLE))
     cfg = load_config()
     assert cfg.profile == "small"
     assert cfg.models.llm_remote_model == "gemma-4-e4b-it-4bit"
@@ -122,7 +122,7 @@ class _Recorder:
 def test_lifespan_warms_only_what_preload_names(monkeypatch, tmp_path, preload, expected) -> None:
     p = tmp_path / "config.yaml"
     p.write_text(yaml.safe_dump({"server": {"preload": preload}}))
-    monkeypatch.setenv("LOCALAI_CONFIG", str(p))
+    monkeypatch.setenv("TUTAI_CONFIG", str(p))
     made: list[_Recorder] = []
 
     def fake_models(config):

@@ -1,5 +1,5 @@
 #!/bin/bash
-# run-skill.sh <skill> <label>: run a LocalAI skill on the clipboard, which
+# run-skill.sh <skill> <label>: run a Tutai skill on the clipboard, which
 # the Karabiner rule has just filled with ⌘C, and show progress and result.
 export LC_CTYPE=UTF-8
 skill="$1"
@@ -22,6 +22,6 @@ if curl -sf -m 120 -H 'Content-Type: application/json' -d "{\"name\":\"$skill\"}
 else
     kill "$busy"
     afplay /System/Library/Sounds/Basso.aiff &
-    "$hud" 6 "$label: nie udało się" "Serwer LocalAI nie odpowiedział albo zwrócił błąd. Sprawdź: make doctor"
+    "$hud" 6 "$label: nie udało się" "Serwer Tutai nie odpowiedział albo zwrócił błąd. Sprawdź: make doctor"
     exit 1
 fi

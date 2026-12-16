@@ -6,7 +6,7 @@ Thanks for your interest. This is a small project, so process is light.
 
 ```bash
 git clone <repo-url>
-cd localai
+cd tutai
 make install            # creates .venv, installs deps with Metal acceleration
 make models             # ~64 MB: the Piper voice your config names
 make doctor             # verify the machine can actually run it
@@ -18,7 +18,7 @@ dance), see [CLAUDE.md](CLAUDE.md).
 ## Project layout
 
 ```
-src/localai/
+src/tutai/
 ├── app.py             # menu-bar UI (rumps)
 ├── server.py          # FastAPI backend (STT/LLM/TTS/intent)
 ├── pipeline.py        # voice-command orchestration
@@ -60,8 +60,8 @@ System prompt for the LLM. Use `{{clipboard}}` or `{{transcript}}` as
 placeholders.
 ```
 
-Drop it in `~/.config/localai/skills/` to load it locally for testing.
-To upstream, add the `.md` to `src/localai/skills_builtin/` and open a PR
+Drop it in `~/.config/tutai/skills/` to load it locally for testing.
+To upstream, add the `.md` to `src/tutai/skills_builtin/` and open a PR
 with a short description of what it does and when you'd use it.
 
 ## Tests and lint
@@ -88,9 +88,9 @@ Please include:
 
 - macOS version + chip (Intel vs Apple Silicon)
 - Output of `python --version`
-- Relevant lines from `/tmp/localai-app.log` and
-  `/tmp/localai-server.err.log`
-- Your config (`~/.config/localai/config.yaml`) with any API keys
+- Relevant lines from `/tmp/tutai-app.log` and
+  `/tmp/tutai-server.err.log`
+- Your config (`~/.config/tutai/config.yaml`) with any API keys
   redacted
 
 ## Code of conduct

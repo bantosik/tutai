@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from localai import ingest
+from tutai import ingest
 
 
 @pytest.fixture()

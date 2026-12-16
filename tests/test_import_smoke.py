@@ -1,6 +1,6 @@
 """Every module in the package must import cleanly.
 
-Cheap insurance with a wide blast radius. Most of `src/localai/` has no unit
+Cheap insurance with a wide blast radius. Most of `src/tutai/` has no unit
 tests, but the single most common way this project breaks is an import that
 stops resolving — a rename, a moved helper, a dependency dropped from
 pyproject. When that happens to a module the menu-bar agent loads at startup,
@@ -18,16 +18,16 @@ import pkgutil
 
 import pytest
 
-import localai
+import tutai
 
 # Standalone scripts shipped inside skills. They do their own sys.path
 # manipulation and are executed as subprocesses, never imported as modules.
-EXCLUDED_PREFIXES = ("localai.skills_builtin",)
+EXCLUDED_PREFIXES = ("tutai.skills_builtin",)
 
 
 def _module_names() -> list[str]:
     names = []
-    for info in pkgutil.walk_packages(localai.__path__, prefix="localai."):
+    for info in pkgutil.walk_packages(tutai.__path__, prefix="tutai."):
         if info.name.startswith(EXCLUDED_PREFIXES):
             continue
         names.append(info.name)

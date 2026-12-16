@@ -24,6 +24,6 @@ jq -n --arg f "$(basename "$f")" --arg cmds "$cmds" '{
   systemMessage: ($f + " needs an agent restart to take effect"),
   hookSpecificOutput: {
     hookEventName: "PostToolUse",
-    additionalContext: ("Editing " + $f + " does not take effect until the affected LaunchAgent is restarted:\n" + $cmds + "\nOr run scripts/deploy.sh, which restarts what changed and then verifies with localai-doctor.")
+    additionalContext: ("Editing " + $f + " does not take effect until the affected LaunchAgent is restarted:\n" + $cmds + "\nOr run scripts/deploy.sh, which restarts what changed and then verifies with tutai-doctor.")
   }
 }'

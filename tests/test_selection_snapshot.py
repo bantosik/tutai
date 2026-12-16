@@ -3,8 +3,8 @@
 import threading
 import time
 
-from localai.selection import ContextSnapshot
-from localai.skills import required_permissions
+from tutai.selection import ContextSnapshot
+from tutai.skills import required_permissions
 
 
 def test_snapshot_captures_clipboard_only_when_selection_excluded():

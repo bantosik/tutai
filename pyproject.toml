@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "localai"
+name = "tutai"
 version = "0.1.0"
 description = "Local AI control center for macOS — dictation and voice assistant"
 requires-python = ">=3.11"
@@ -52,18 +52,18 @@ mlx = ["mlx-whisper>=0.4.0"]
 llama = ["llama-cpp-python>=0.2.0"]
 
 [project.scripts]
-localai = "localai.__main__:main"
-localai-transcribe = "localai.cli:main"
-localai-llm = "localai.cli_llm:main"
-localai-tts = "localai.cli_tts:main"
-localai-intent = "localai.cli_intent:main"
-localai-dispatch = "localai.cli_dispatch:main"
-localai-ocr = "localai.cli_ocr:main"
-localai-server = "localai.server_main:main"
-localai-ingest = "localai.ingest:main"
-localai-workflow = "localai.workflows:main"
-localai-doctor = "localai.doctor:main"
-localai-logscan = "localai.logscan:main"
+tutai = "tutai.__main__:main"
+tutai-transcribe = "tutai.cli:main"
+tutai-llm = "tutai.cli_llm:main"
+tutai-tts = "tutai.cli_tts:main"
+tutai-intent = "tutai.cli_intent:main"
+tutai-dispatch = "tutai.cli_dispatch:main"
+tutai-ocr = "tutai.cli_ocr:main"
+tutai-server = "tutai.server_main:main"
+tutai-ingest = "tutai.ingest:main"
+tutai-workflow = "tutai.workflows:main"
+tutai-doctor = "tutai.doctor:main"
+tutai-logscan = "tutai.logscan:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -85,7 +85,7 @@ markers = [
 # scripts/typecheck.py enforces that the per-file counts never GROW, so new
 # code must be clean while existing debt can only shrink. See `make types`.
 include = ["src", "tests", "scripts"]
-exclude = ["**/__pycache__", ".venv", "src/localai/skills_builtin"]
+exclude = ["**/__pycache__", ".venv", "src/tutai/skills_builtin"]
 pythonVersion = "3.13"
 typeCheckingMode = "standard"
 # The agents run the venv interpreter, so resolve third-party types there.
@@ -103,7 +103,7 @@ line-length = 100
 
 [tool.ruff.lint]
 # E402 (imports not at top): pipeline.py declares the dictation regex above
-# its localai.* imports on purpose so the regex is colocated with its
+# its tutai.* imports on purpose so the regex is colocated with its
 # explanatory comment block. E741 (ambiguous variable name `l`): one-letter
 # loop var in ocr.py mirrors a Vision API call site. Both are stylistic, not
 # bugs — re-enable if you want stricter formatting.

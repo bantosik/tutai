@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from localai.composer import OP_ORDER, OPS, Composer, PressResult, spec_dict
+from tutai.composer import OP_ORDER, OPS, Composer, PressResult, spec_dict
 from tests.helpers import make_ctx, sink_writes
-from localai.registers import (
+from tutai.registers import (
     RegisterError,
     RegisterFile,
     execute,

@@ -22,8 +22,8 @@ from types import SimpleNamespace
 
 import sounddevice as sd
 
-from localai import wake_listener
-from localai.wake_listener import S_LISTENING, S_PAUSED, WakeListener
+from tutai import wake_listener
+from tutai.wake_listener import S_LISTENING, S_PAUSED, WakeListener
 from tests.helpers import FakeStream, make_listener
 
 
@@ -165,11 +165,11 @@ def test_toggle_pause_notifies_the_user_when_resume_fails(monkeypatch) -> None:
     original bug presented as "the app does not respond".
 
     `_toggle_pause` only touches `self._wake_listener`, so it is exercised
-    unbound against a stub rather than constructing a real LocalAIApp (which
+    unbound against a stub rather than constructing a real TutaiApp (which
     would build the whole rumps menu and a Pipeline).
     """
-    from localai import cli_dispatch
-    from localai.app import LocalAIApp
+    from tutai import cli_dispatch
+    from tutai.app import TutaiApp
 
     notes: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -194,7 +194,7 @@ def test_toggle_pause_notifies_the_user_when_resume_fails(monkeypatch) -> None:
 
     # Unbound call with a stub self: exercising the method's logic without
     # building a real rumps App (menus, Pipeline, models).
-    LocalAIApp._toggle_pause(app, None)  # pyright: ignore[reportArgumentType]
+    TutaiApp._toggle_pause(app, None)  # pyright: ignore[reportArgumentType]
 
     assert stub_listener.resumed == 1
     assert len(notes) == 1, "a failed resume must surface to the user"
@@ -204,8 +204,8 @@ def test_toggle_pause_notifies_the_user_when_resume_fails(monkeypatch) -> None:
 
 def test_toggle_pause_is_silent_when_resume_succeeds(monkeypatch) -> None:
     """The happy path must not nag."""
-    from localai import cli_dispatch
-    from localai.app import LocalAIApp
+    from tutai import cli_dispatch
+    from tutai.app import TutaiApp
 
     notes: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -217,5 +217,5 @@ def test_toggle_pause_is_silent_when_resume_succeeds(monkeypatch) -> None:
     )
     # Unbound call with a stub self: exercising the method's logic without
     # building a real rumps App (menus, Pipeline, models).
-    LocalAIApp._toggle_pause(app, None)  # pyright: ignore[reportArgumentType]
+    TutaiApp._toggle_pause(app, None)  # pyright: ignore[reportArgumentType]
     assert notes == []

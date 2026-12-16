@@ -16,8 +16,8 @@ import numpy as np
 import pytest
 import yaml
 
-from localai import app_select, cli_dispatch
-from localai.app_select import NONE, AppSelector, load_examples, resolve_embedder
+from tutai import app_select, cli_dispatch
+from tutai.app_select import NONE, AppSelector, load_examples, resolve_embedder
 
 APPS = ["Calculator", "Notes", "Brave Browser"]
 EXAMPLES = {

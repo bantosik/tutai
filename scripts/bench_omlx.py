@@ -16,7 +16,7 @@ oMLX's prefix-cache (which would otherwise return a "warm" cached_tok=N path
 on the 2nd call and report misleadingly fast prefill).
 
 Auth: reads URL + bearer token from ~/.omlx/settings.json (same path used by
-[localai.llm_remote.resolve_llm_backend](src/localai/llm_remote.py)). API key
+[tutai.llm_remote.resolve_llm_backend](src/tutai/llm_remote.py)). API key
 is never echoed to stdout or written to results.
 
 Usage:

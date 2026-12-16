@@ -1,4 +1,4 @@
-"""What `localai-workflow` owes a scheduler.
+"""What `tutai-workflow` owes a scheduler.
 
 Both annotation passes are wired into `vmpipeline.sh` and fire on a
 fifteen-minute timer, unattended. That turns two things which used to be
@@ -25,9 +25,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from localai.config import AppConfig
-from localai.inbox import InboxStore
-from localai import workflows
+from tutai.config import AppConfig
+from tutai.inbox import InboxStore
+from tutai import workflows
 
 
 def _store(tmp_path: Path, n: int) -> InboxStore:
@@ -108,7 +108,7 @@ def test_the_cli_speaks_only_json_and_exits_zero_when_the_backend_is_down(tmp_pa
     backend that is not there."""
     data = tmp_path / "data"
     data.mkdir()
-    vault = tmp_path / "v" / ".localai"
+    vault = tmp_path / "v" / ".tutai"
     vault.mkdir(parents=True)
     (vault / "vault.md").write_text("---\ndescription: Notes about dancing.\n---\n")
     (tmp_path / "config.yaml").write_text(textwrap.dedent(f"""
@@ -122,9 +122,9 @@ def test_the_cli_speaks_only_json_and_exits_zero_when_the_backend_is_down(tmp_pa
     _store(data, 1)          # one memo, so the pass reaches the network
 
     env = {**os.environ,
-           "LOCALAI_CONFIG": str(tmp_path / "config.yaml"),
-           "LOCALAI_LLM_URL": "http://127.0.0.1:1"}
-    proc = subprocess.run([sys.executable, "-m", "localai.workflows", "triage"],
+           "TUTAI_CONFIG": str(tmp_path / "config.yaml"),
+           "TUTAI_LLM_URL": "http://127.0.0.1:1"}
+    proc = subprocess.run([sys.executable, "-m", "tutai.workflows", "triage"],
                           capture_output=True, text=True, env=env, timeout=120)
 
     assert proc.returncode == 0, "a sleeping backend is not a broken pipeline"

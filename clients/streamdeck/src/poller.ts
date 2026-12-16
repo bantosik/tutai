@@ -9,7 +9,7 @@
  */
 
 import streamDeck from "@elgato/streamdeck";
-import { getState, type RegistersState } from "./localai";
+import { getState, type RegistersState } from "./tutai";
 
 export type StateListener = (state: RegistersState | null) => void | Promise<void>;
 
@@ -26,7 +26,7 @@ async function tick(): Promise<void> {
 		lastState = await getState();
 		wasReachable = true;
 	} catch (e) {
-		if (wasReachable) streamDeck.logger.warn(`LocalAI server unreachable: ${e}`);
+		if (wasReachable) streamDeck.logger.warn(`Tutai server unreachable: ${e}`);
 		wasReachable = false;
 		lastState = null;
 	} finally {

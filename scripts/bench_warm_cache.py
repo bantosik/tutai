@@ -34,7 +34,7 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from localai.cli_intent import INTENT_SYSTEM_PROMPT  # noqa: E402
+from tutai.cli_intent import INTENT_SYSTEM_PROMPT  # noqa: E402
 
 OMLX_SETTINGS = Path("~/.omlx/settings.json").expanduser()
 LLAMA_SERVER_URL = "http://127.0.0.1:8080"

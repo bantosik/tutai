@@ -1,5 +1,5 @@
-# LocalAI Configuration
-# Copy to ~/.config/localai/config.yaml and adjust paths.
+# Tutai Configuration
+# Copy to ~/.config/tutai/config.yaml and adjust paths.
 
 # Which set of models to run, sized to this Mac's RAM (Apple menu → About
 # This Mac). It fills in the model choices below and what the server loads
@@ -68,7 +68,7 @@ models:
   #   hf download mlx-community/Qwen2.5-32B-Instruct-4bit \
   #     --local-dir ~/.omlx/models/Qwen2.5-32B-Instruct-4bit
   #   omlx start
-  # `localai-doctor` verifies oMLX is up and has both models below.
+  # `tutai-doctor` verifies oMLX is up and has both models below.
   llm_remote_url: ""
   # Set by the profile: small → "gemma-4-e4b-it-4bit" (the same model as the
   # fast route, so oMLX holds one model), large → "Qwen2.5-32B-Instruct-4bit".
@@ -94,9 +94,9 @@ models:
   # Skills that mark `backend: haiku` in their frontmatter route through
   # Anthropic's Messages API instead of the local oMLX/llama-server. Cost
   # is per-token (see Anthropic pricing); local skills stay free.
-  # Key resolution order: LOCALAI_ANTHROPIC_KEY env > ANTHROPIC_API_KEY env
+  # Key resolution order: TUTAI_ANTHROPIC_KEY env > ANTHROPIC_API_KEY env
   # > anthropic_api_key field below. In production the env var is set by
-  # run-localai.sh, which reads the key from the macOS Keychain and execs
+  # run-tutai.sh, which reads the key from the macOS Keychain and execs
   # the server — neither shell rc nor this file is visible to launchd, and
   # a plist is world-readable at 0644, which is not where a live API key
   # belongs.
@@ -107,8 +107,8 @@ models:
   # so changing the voice here is all you need — pick any id from
   # rhasspy/piper-voices in the form <locale>-<name>-<quality>, e.g.
   # pl_PL-gosia-medium or de_DE-thorsten-high.
-  tts_model: "~/.local/share/localai/models/en_US-amy-medium.onnx"
-  tts_config: "~/.local/share/localai/models/en_US-amy-medium.onnx.json"
+  tts_model: "~/.local/share/tutai/models/en_US-amy-medium.onnx"
+  tts_config: "~/.local/share/tutai/models/en_US-amy-medium.onnx.json"
 
 audio:
   sample_rate: 16000
@@ -124,7 +124,7 @@ audio:
 # and this file cannot claim history a directory does not have.
 #
 # `description` is what a router matches a memo against. It is a fallback:
-# a vault that writes its own `.localai/vault.md` owns its description
+# a vault that writes its own `.tutai/vault.md` owns its description
 # instead, which keeps it travelling with the vault and in step with the
 # conventions the vault actually follows.
 #
@@ -141,7 +141,7 @@ vaults: []
 #         See docs/routing-eval.md.
 
 # Outboxes — labelled folders that skills and workflows drop files into,
-# for something outside LocalAI to pick up (a sync folder, a script, another
+# for something outside Tutai to pick up (a sync folder, a script, another
 # app). A skill names the label under `dispatch.outbox`; the path stays here.
 # The folder must already exist: a missing one is reported, never created.
 outboxes: []
@@ -151,20 +151,20 @@ outboxes: []
 #   - label: blog
 #     path: ~/Sites/blog/drafts
 
-# What localai-server loads at startup, in the background; everything else
+# What tutai-server loads at startup, in the background; everything else
 # loads on first use. Set by the profile: small → [whisper],
 # large → [whisper, app_selector].
 # server:
 #   preload: ["whisper"]
 
-models_dir: "~/.local/share/localai/models"
+models_dir: "~/.local/share/tutai/models"
 system_prompt: "You are a helpful assistant. Be concise."
 
 # Capture every voice-pipeline event + raw audio for later model training
 # / fine-tuning. Stays entirely local. Off by default. See
-# ~/.local/share/localai/data/README.md for the schema once enabled.
+# ~/.local/share/tutai/data/README.md for the schema once enabled.
 data_logging:
   enabled: false
-  dir: "~/.local/share/localai/data"
+  dir: "~/.local/share/tutai/data"
   save_audio: true        # set false to log only events.jsonl, no WAVs
   retention_days: 30      # 0 disables pruning

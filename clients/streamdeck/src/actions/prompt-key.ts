@@ -10,7 +10,7 @@ import streamDeck, {
 } from "@elgato/streamdeck";
 import type { JsonValue } from "@elgato/utils";
 
-import { getState, press, type RegistersState } from "../localai";
+import { getState, press, type RegistersState } from "../tutai";
 import { refreshNow, subscribe, unsubscribe } from "../poller";
 import { wrapTitle } from "../titles";
 
@@ -23,7 +23,7 @@ type PromptSettings = { name?: string };
  * protocol). Idle press starts APL with the prompt as code — prompt
  * key then %clip is a two-tap "apply to clipboard".
  */
-@action({ UUID: "com.localai.registers.prompt" })
+@action({ UUID: "com.tutai.registers.prompt" })
 export class PromptKey extends SingletonAction<PromptSettings> {
 	private instances = new Map<string, { key: KeyAction<PromptSettings>; name: string }>();
 

@@ -103,15 +103,15 @@ t=...           datalog.dispatch(uid, intent, ok, result, duration_ms)
 
 ## Stages in detail
 
-### Wake detection — [`wake_listener.py`](../src/localai/wake_listener.py)
+### Wake detection — [`wake_listener.py`](../src/tutai/wake_listener.py)
 
 - **Model**: `openWakeWord` ONNX, default `hey_jarvis`. Configurable via `wake.word`.
-- **Threshold**: `wake.threshold` in `~/.config/localai/config.yaml` (currently 0.20).
+- **Threshold**: `wake.threshold` in `~/.config/tutai/config.yaml` (currently 0.20).
 - **Cadence**: 80ms frames at 16kHz (sounddevice RT thread, openWakeWord native frame).
 - **Cooldown** after a finalize: 0.6s (`_WAKE_COOLDOWN_S`) to prevent self-retrigger from leftover mel energy.
 - **Logging**: `[wake] score=0.42 (threshold=0.20)` for any score ≥ 0.05 — tune threshold from these.
 
-### Capture — [`wake_listener.py:_tick_armed`](../src/localai/wake_listener.py)
+### Capture — [`wake_listener.py:_tick_armed`](../src/tutai/wake_listener.py)
 
 - **Profile**: `CaptureProfile(silence_s, max_s)` — instance attribute, can be swapped mid-flight.
 - **Default**: from `wake.silence_duration` (1.2s) and `wake.max_command_duration` (30s).
@@ -119,7 +119,7 @@ t=...           datalog.dispatch(uid, intent, ok, result, duration_ms)
 - **Finalize triggers**: silence_s of post-voice silence, OR max_s elapsed (timeout), OR explicit cancel.
 - **Mid-flight trigger**: at samples ≥ 1.5s AND `_heard_voice`, spawns worker for prefix-STT.
 
-### Mid-flight trigger detection — [`pipeline.py:match_trigger`](../src/localai/pipeline.py)
+### Mid-flight trigger detection — [`pipeline.py:match_trigger`](../src/tutai/pipeline.py)
 
 Currently matches **only** dictation. Hardcoded regex:
 
@@ -141,14 +141,14 @@ Why only dictation? **Because it needs lenient capture *before* finalize.**
 Every other skill is short-form and runs through the post-STT classifier
 (see Layer 2 below) — no per-skill regex needed.
 
-### STT — [`pipeline.py`](../src/localai/pipeline.py) → server `/transcribe`
+### STT — [`pipeline.py`](../src/tutai/pipeline.py) → server `/transcribe`
 
 - **Backend**: mlx-whisper with `whisper-large-v3-turbo`, language=pl.
 - **Server-side**: variants cached by (backend, model); each variant has its own lock.
 - **Latency**: ~0.7s for short clips, ~3s for 30s audio (warm).
 - **Reused twice per dictation**: once for prefix (1.5s audio, ~200ms), once for full audio.
 
-### Three-layer classifier — [`pipeline.py:_classify_intent_with_path`](../src/localai/pipeline.py)
+### Three-layer classifier — [`pipeline.py:_classify_intent_with_path`](../src/tutai/pipeline.py)
 
 | Layer | What | Latency | When it wins |
 |---|---|---|---|
@@ -165,10 +165,10 @@ resolves the spoken name against the installed-app list (`/Applications`,
 `/System/Applications`, …), cheapest first:
 
 1. **Exact name match** — no model at all.
-2. **Server `/apps/select`** ([`app_select.py`](../src/localai/app_select.py)),
+2. **Server `/apps/select`** ([`app_select.py`](../src/tutai/app_select.py)),
    a hybrid:
    - a **bge-m3 embedding head** — logistic regression over
-     [`app_examples.yaml`](../src/localai/app_examples.yaml) plus every
+     [`app_examples.yaml`](../src/tutai/app_examples.yaml) plus every
      installed app's own name, with an explicit NONE class — answers when its
      probability is ≥ `app_select_threshold` (0.3). ~25ms.
    - otherwise **gemma** (`llm_intent_fast_model`) picks from the list via an
@@ -195,12 +195,12 @@ NONE class is what lets "Otwórz drzwi" stop at the head. The result line in
 p=0.88`), which is the data to recalibrate the threshold on.
 
 Adding a spoken form is a line in `app_examples.yaml` (or the per-machine
-`~/.config/localai/app_examples.yaml`); both are re-read per request and the
+`~/.config/tutai/app_examples.yaml`); both are re-read per request and the
 head refits on change — no restart. The encoder is 2.3GB resident in the
 server and warms in the background at startup; `app_select_embedder: ""`
 turns the head off.
 
-#### Layer 2: gemma `/skills/classify` — [`server.py`](../src/localai/server.py)
+#### Layer 2: gemma `/skills/classify` — [`server.py`](../src/tutai/server.py)
 
 Server endpoint takes user text + loaded skill registry, builds prompt:
 
@@ -231,7 +231,7 @@ Routes through `HANDLERS[intent]` (osascript, Shortcuts, etc.).
 
 ### Dispatch — three kinds
 
-#### `_dispatch_trigger` (skill path) — [`pipeline.py`](../src/localai/pipeline.py)
+#### `_dispatch_trigger` (skill path) — [`pipeline.py`](../src/tutai/pipeline.py)
 
 Used by both mid-flight matches and gemma-classified skills.
 Reads `dispatch.kind` from skill frontmatter:
@@ -257,7 +257,7 @@ Reads `dispatch.kind` from skill frontmatter:
      grant, degrades to bare app name without it). Snapshotted at wake
      time like clipboard/selection (`Pipeline.wants_frontmost_snapshot`).
 
-   **Wake-time snapshot** ([`selection.py`](../src/localai/selection.py)):
+   **Wake-time snapshot** ([`selection.py`](../src/tutai/selection.py)):
    WakeListener freezes clipboard+selection the moment the wake word
    fires (daemon thread, never blocks the audio callback) and threads
    the dict through `process_command → _dispatch_trigger →
@@ -280,7 +280,7 @@ Reads `dispatch.kind` from skill frontmatter:
      back to `pbcopy` if the server is unreachable.
    - (extensible: `append-to-vault` — not yet implemented)
 
-#### `HANDLERS[intent]` (legacy path) — [`cli_dispatch.py`](../src/localai/cli_dispatch.py)
+#### `HANDLERS[intent]` (legacy path) — [`cli_dispatch.py`](../src/tutai/cli_dispatch.py)
 
 Direct mapping from intent name to Python function. Each handler does its
 own thing (osascript, shortcuts run, file write). Returns a status string
@@ -292,8 +292,8 @@ that lands in `events.jsonl` for the audit trail.
 
 | Tier | Path | Override priority |
 |---|---|---|
-| Built-in | `src/localai/skills_builtin/*.md` | base |
-| User | `~/.config/localai/skills/*.md` (or `LOCALAI_SKILLS_DIR`) | overrides built-in by `name:` |
+| Built-in | `src/tutai/skills_builtin/*.md` | base |
+| User | `~/.config/tutai/skills/*.md` (or `TUTAI_SKILLS_DIR`) | overrides built-in by `name:` |
 
 `SkillRegistry` polls both paths every 2s for mtime/size changes — edit
 a skill markdown, save, next utterance picks up new behavior. Zero
@@ -377,7 +377,7 @@ Cold start budget after `launchctl kickstart -k`: ~30s for full warm-up
 ### `events.jsonl` event types
 
 Per-utterance, joined by `uid` (monotonic counter persisted to
-`~/.local/share/localai/data/.next_uid`).
+`~/.local/share/tutai/data/.next_uid`).
 
 | Type | Written by | Fields |
 |---|---|---|
@@ -418,7 +418,7 @@ makes the registry inspectable.
 
 ### LLM-driven (most common case)
 
-1. Create `~/.config/localai/skills/<name>.md`:
+1. Create `~/.config/tutai/skills/<name>.md`:
 
 ```markdown
 ---
@@ -449,10 +449,10 @@ Reguły:
 ```
 
 2. Save. Within 2s the registry hot-reloads, `[skills] loaded N+1 skills`
-   appears in `/tmp/localai-app.log`.
+   appears in `/tmp/tutai-app.log`.
 3. Speak a triggering phrase. Gemma will classify and dispatch.
 4. If it doesn't fire, check:
-   - `[skills.classify] in='...' → none` in `/tmp/localai-server.err.log` —
+   - `[skills.classify] in='...' → none` in `/tmp/tutai-server.err.log` —
      improve `description:` so gemma understands intent.
    - `[skills] parse error: ...` — frontmatter syntax.
 
@@ -498,24 +498,24 @@ Is it a single-shot voice command?
 
 | File | Role |
 |---|---|
-| [`wake_listener.py`](../src/localai/wake_listener.py) | openWakeWord + Silero VAD + audio capture state machine + mid-flight trigger spawn |
-| [`pipeline.py`](../src/localai/pipeline.py) | Three-layer classifier, dispatch routing, LLM skill execution, regex shortcuts |
-| [`skills.py`](../src/localai/skills.py) | `Skill` dataclass, frontmatter parser, `SkillRegistry`, hot-reload watcher, permission logic |
-| [`registers.py`](../src/localai/registers.py) | Prompt-register machine: `RegisterFile`, voice-grammar parser, opcode executor ([docs/registers.md](registers.md)) |
-| [`server.py`](../src/localai/server.py) | FastAPI: `/transcribe`, `/llm`, `/intent_fast`, `/intent`, `/skills`, `/skills/classify`, `/skills/run`, `/annotate*`, `/registers*`, `/inbox*` |
-| [`client.py`](../src/localai/client.py) | HTTP client wrappers for menu app → server |
-| [`cli_dispatch.py`](../src/localai/cli_dispatch.py) | Legacy `HANDLERS` dict (note, calendar, message, ...) |
-| [`datalog.py`](../src/localai/datalog.py) | events.jsonl + annotations.jsonl writers/readers |
-| [`app.py`](../src/localai/app.py) | rumps menu bar, wires WakeListener ↔ Pipeline |
-| [`inbox.py`](../src/localai/inbox.py) | `InboxStore` — JSONL journal of background-skill results (`output: inbox`), folded on read |
-| [`inbox_ui.py`](../src/localai/inbox_ui.py) | `/inbox` web console HTML — skill-agnostic review queue, Anki TSV export for flashcard-shaped responses |
+| [`wake_listener.py`](../src/tutai/wake_listener.py) | openWakeWord + Silero VAD + audio capture state machine + mid-flight trigger spawn |
+| [`pipeline.py`](../src/tutai/pipeline.py) | Three-layer classifier, dispatch routing, LLM skill execution, regex shortcuts |
+| [`skills.py`](../src/tutai/skills.py) | `Skill` dataclass, frontmatter parser, `SkillRegistry`, hot-reload watcher, permission logic |
+| [`registers.py`](../src/tutai/registers.py) | Prompt-register machine: `RegisterFile`, voice-grammar parser, opcode executor ([docs/registers.md](registers.md)) |
+| [`server.py`](../src/tutai/server.py) | FastAPI: `/transcribe`, `/llm`, `/intent_fast`, `/intent`, `/skills`, `/skills/classify`, `/skills/run`, `/annotate*`, `/registers*`, `/inbox*` |
+| [`client.py`](../src/tutai/client.py) | HTTP client wrappers for menu app → server |
+| [`cli_dispatch.py`](../src/tutai/cli_dispatch.py) | Legacy `HANDLERS` dict (note, calendar, message, ...) |
+| [`datalog.py`](../src/tutai/datalog.py) | events.jsonl + annotations.jsonl writers/readers |
+| [`app.py`](../src/tutai/app.py) | rumps menu bar, wires WakeListener ↔ Pipeline |
+| [`inbox.py`](../src/tutai/inbox.py) | `InboxStore` — JSONL journal of background-skill results (`output: inbox`), folded on read |
+| [`inbox_ui.py`](../src/tutai/inbox_ui.py) | `/inbox` web console HTML — skill-agnostic review queue, Anki TSV export for flashcard-shaped responses |
 | `skills_builtin/*/SKILL.md` | shipped skills, one directory per skill (voice-note, dictation, translate, rephrase, summarize-clipboard, fix-grammar, explain-error, ask, reply, assumptions, key-points, name-concept, next-action, steelman, en-flashcard, explain-snippet, fact-check) |
-| [`config.py`](../src/localai/config.py) | `AppConfig` + YAML loading from `~/.config/localai/config.yaml` |
+| [`config.py`](../src/tutai/config.py) | `AppConfig` + YAML loading from `~/.config/tutai/config.yaml` |
 
 ## Per-skill LLM backend
 
 Skills opt into a non-default LLM via `backend:` in frontmatter. Resolved
-by [`pipeline._resolve_skill_backend`](../src/localai/pipeline.py).
+by [`pipeline._resolve_skill_backend`](../src/tutai/pipeline.py).
 
 | Label    | Where                          | Latency (warm)    | Cost  | Use for |
 |----------|--------------------------------|-------------------|-------|---------|
@@ -527,16 +527,16 @@ Cloud routing in `/llm`:
 
 - Pipeline calls `client.llm(..., model=<id>, backend=<route>)`.
 - Server checks `req.backend == "haiku"` first; on hit, delegates to
-  [`llm_anthropic.call_anthropic`](../src/localai/llm_anthropic.py) with
+  [`llm_anthropic.call_anthropic`](../src/tutai/llm_anthropic.py) with
   `model_id` (defaults to `config.models.llm_haiku_model`).
-- API key resolution: `LOCALAI_ANTHROPIC_KEY` env → `ANTHROPIC_API_KEY` env
+- API key resolution: `TUTAI_ANTHROPIC_KEY` env → `ANTHROPIC_API_KEY` env
   → `models.anthropic_api_key` config. LaunchAgent doesn't see shell rc, so
-  in production the env var is set by [`run-localai.sh`](../run-localai.sh),
+  in production the env var is set by [`run-tutai.sh`](../run-tutai.sh),
   which reads the key from the macOS Keychain and execs the server (see
   CLAUDE.md > Server launcher).
 - Per-call telemetry: server logs `[anthropic] call model=... 0.620s
   in_tok=423 out_tok=87 stop=end_turn key_src=env-anthropic` to
-  `/tmp/localai-server.err.log` so you can audit cost without a separate
+  `/tmp/tutai-server.err.log` so you can audit cost without a separate
   dashboard.
 
 ## What's deliberately NOT in this pipeline (yet)

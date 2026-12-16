@@ -27,14 +27,14 @@ and all. The only thing producing that is the real pipeline.
 
 So: use the assistant normally-but-deliberately for ~45 minutes off a
 prepared list. Every utterance lands in
-`~/.local/share/localai/data/audio/cmd_<uid>.wav` with a matching `stt`
+`~/.local/share/tutai/data/audio/cmd_<uid>.wav` with a matching `stt`
 event, because `data_logging.enabled: true` and `save_audio: true` are
 already set in your config.
 
 ## Step 1 — check logging is live
 
 ```bash
-grep -A4 data_logging ~/.config/localai/config.yaml && ls ~/.local/share/localai/data/audio/ | wc -l
+grep -A4 data_logging ~/.config/tutai/config.yaml && ls ~/.local/share/tutai/data/audio/ | wc -l
 ```
 
 Expect `enabled: true`, `save_audio: true`, and a file count. Note the
@@ -112,25 +112,25 @@ corpus format — nothing new to invent.
 
 **`retention_days: 30` deletes your WAVs.** `DataLogger._prune()` runs on
 every server and menu-bar start and unlinks any WAV older than the
-cutoff ([datalog.py:550](../src/localai/datalog.py:550)). The events survive; the audio
+cutoff ([datalog.py:550](../src/tutai/datalog.py:550)). The events survive; the audio
 does not. A corpus left in the data dir quietly evaporates in a month
 and takes phase 4 with it.
 
 ```bash
-mkdir -p ~/.local/share/localai/eval/stt-corpus/audio
-cd ~/.local/share/localai/data
-cp audio/*.wav ~/.local/share/localai/eval/stt-corpus/audio/
-cp events.jsonl annotations.jsonl ~/.local/share/localai/eval/stt-corpus/
+mkdir -p ~/.local/share/tutai/eval/stt-corpus/audio
+cd ~/.local/share/tutai/data
+cp audio/*.wav ~/.local/share/tutai/eval/stt-corpus/audio/
+cp events.jsonl annotations.jsonl ~/.local/share/tutai/eval/stt-corpus/
 ```
 
-Nothing prunes `~/.local/share/localai/eval/`. Re-run the copy if you add
+Nothing prunes `~/.local/share/tutai/eval/`. Re-run the copy if you add
 more clips later.
 
 ### 4b — long-form clips
 
 ```bash
 cp /path/to/your/long1.wav /path/to/your/long2.wav \
-   ~/.local/share/localai/eval/stt-corpus/audio/
+   ~/.local/share/tutai/eval/stt-corpus/audio/
 ```
 
 Then drop a plain-text transcript next to each, same basename
@@ -154,7 +154,7 @@ Run this — it's the same join the harness will do:
 ```bash
 python3 - <<'PY'
 import json, pathlib
-d = pathlib.Path.home() / ".local/share/localai/eval/stt-corpus"
+d = pathlib.Path.home() / ".local/share/tutai/eval/stt-corpus"
 ev = [json.loads(l) for l in (d/"events.jsonl").read_text().splitlines() if l.strip()]
 an = [json.loads(l) for l in (d/"annotations.jsonl").read_text().splitlines() if l.strip()]
 stt = {e["uid"]: e for e in ev if e.get("type") == "stt"}
@@ -174,7 +174,7 @@ Ready when:
 - [ ] `silence-cases` ≥ **3**
 - [ ] `unlabeled wavs` is empty
 - [ ] 2 long-form clips listed, each with a `.txt` transcript beside it
-- [ ] the corpus lives under `~/.local/share/localai/eval/`, not in the repo
+- [ ] the corpus lives under `~/.local/share/tutai/eval/`, not in the repo
 
 Then tell me it's ready.
 
@@ -191,7 +191,7 @@ processing time ÷ audio duration), p50/p95 latency, and a
 today's `mlx + whisper-large-v3-turbo` and writes the numbers down.
 
 **Phase 3 — oMLX backend.** A third backend class alongside `_FasterBackend`
-and `MlxBackend` ([stt.py](../src/localai/stt.py)), posting to oMLX's
+and `MlxBackend` ([stt.py](../src/tutai/stt.py)), posting to oMLX's
 `/v1/audio/transcriptions` and selected by `whisper_backend: omlx`. Same
 `load()/transcribe()/transcribe_with_segments()` interface, same
 `[timing]` lines, so it drops into the existing dispatch with no caller
