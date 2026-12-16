@@ -544,8 +544,6 @@ Cloud routing in `/llm`:
 - **Hard refuse on missing permissions** — currently warn-only.
 - **Conversational state across utterances** — every command is
   independent; no "follow-up" turn handling.
-- **Hotkey-driven dictation** — `config.yaml` has `hotkeys.dictation`
-  but it's not wired. Wake-word path is the only voice input today.
 - **`append-to-vault` output sink** — declared in the schema, not yet
   implemented in `_handle_llm_skill` (`speak` and `inbox` are).
 - **Embedding-based skill classifier** — gemma `choice` is the planned

@@ -34,46 +34,52 @@ scripts/               # install / uninstall / model download
 
 ## Adding a skill
 
-A skill is a Markdown file with YAML frontmatter:
+A skill is a folder holding a `SKILL.md`: YAML frontmatter, then the prompt.
 
 ```markdown
 ---
-name: my_skill
-description: One-line description shown to the intent classifier.
-backend: local              # "local" or "haiku" (Anthropic)
-triggers:                   # phrases that activate this skill
-  - "trigger phrase"
-capture:
-  silence_s: 1.5            # auto-stop after this much silence
-  max_s: 12.0
-dispatch:
-  output: clipboard notify  # any of: clipboard, notify, speak
-  params:
-    max_tokens: 256
-    temperature: 0.7
-permissions:
-  - clipboard.read
-  - clipboard.write
+name: shout
+description: Rewrites the clipboard text in capitals. Use when the user says "shout this".
+metadata:
+  tutai:
+    backend: gemma            # gemma (small local model), default (main local
+                              # model) or haiku (Anthropic's cloud, needs a key)
+    triggers:
+      - "shout this"
+    capture:
+      silence_s: 1.5          # stop after this much silence
+      max_s: 8.0
+    dispatch:
+      kind: llm
+      inputs: [transcript, clipboard]
+      output: clipboard+notification
+    permissions:
+      - llm.complete
+      - clipboard.read
+      - clipboard.write
+      - notify
 ---
+Rewrite this text in capitals. Return only the result.
 
-System prompt for the LLM. Use `{{clipboard}}` or `{{transcript}}` as
-placeholders.
+{clipboard}
 ```
 
-Drop it in `~/.config/tutai/skills/` to load it locally for testing.
-To upstream, add the `.md` to `src/tutai/skills_builtin/` and open a PR
-with a short description of what it does and when you'd use it.
+Save it as `~/.tutai/skills/shout/SKILL.md`; Tutai picks it up within
+seconds, without a restart. The description matters: it is what the
+model reads to decide whether a spoken command means this skill.
+
+To contribute one, put the folder in `src/tutai/skills_builtin/` and open a
+PR that says what it does and when you would use it. The full format is in
+[`docs/SKILL_MD_SPEC.md`](docs/SKILL_MD_SPEC.md).
 
 ## Tests and lint
 
 ```bash
-uv run pytest
-uv run ruff check .
-uv run ruff format .
+make check    # lint and the fast tests, about a second
+make ci       # everything GitHub runs: lint, all tests, types
 ```
 
-CI runs ruff on every push. Test coverage is small today — additions
-welcome, especially around the pipeline and intent classifier.
+CI runs `make ci`'s script on every push to `main` and every pull request.
 
 ## Commits and PRs
 

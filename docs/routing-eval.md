@@ -36,10 +36,9 @@ production routes against, so the eval cannot pass by measuring a list
 nobody uses. Whether a vault is safe to write to is asked of git at run
 time and never declared in config.
 
-Harness: [`scripts/bench_route.py`](../scripts/bench_route.py). Labels:
-[`scripts/route_eval_labels.json`](../scripts/route_eval_labels.json).
-Transcripts stay in `~/VoiceMemoTranscripts` and out of the repo — they
-are personal recordings, and an eval on one person's voice and corpus does
+Harness: [`scripts/bench_route.py`](../scripts/bench_route.py); its `--help`
+shows how to supply your own labels. The labels and transcripts used here
+stay out of the repo — they are personal recordings, and an eval on one person's voice and corpus does
 not travel anyway (same argument as [`stt-eval-corpus.md`](stt-eval-corpus.md)).
 
 ## Numbers

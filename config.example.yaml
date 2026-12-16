@@ -40,9 +40,9 @@ models:
 
   # --- "local" backend settings (DEPRECATED) ---
   # The in-process llama-cpp path still works but is no longer exercised.
-  # Nothing downloads a GGUF for you any more; fetch one by hand (README >
-  # Adding a different LLM) and set llm_model before switching llm_backend
-  # back to "local". Leave it empty on the remote path.
+  # Needs `make install-llama` and a GGUF model file you download yourself;
+  # put its path in llm_model and set llm_backend to "local". Otherwise
+  # leave llm_model empty.
   llm_model: ""
   llm_n_gpu_layers: -1            # -1 = all layers on Metal GPU
   llm_context_length: 4096

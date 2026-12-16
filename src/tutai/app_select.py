@@ -289,7 +289,10 @@ class AppSelector:
             # C=20 is what the 77-case evaluation used; the head is fitted on
             # a few hundred points, so weak regularisation is what lets one
             # example per spoken form actually move the boundary.
-            clf = LogisticRegression(C=20, max_iter=3000).fit(self._vectors(texts), labels)
+            clf = LogisticRegression(
+                C=20,  # pyright: ignore[reportArgumentType]
+                max_iter=3000,
+            ).fit(self._vectors(texts), labels)
             self._clf, self._fit_key = clf, key
             return clf
 

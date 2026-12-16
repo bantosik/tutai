@@ -25,10 +25,13 @@ nobody uses. A vault with no description is skipped rather than offered
 as a bare label: an undescribed option is not a classification choice,
 it is a way for the model to stop classifying (see docs/routing-eval.md).
 
-Ground truth is scripts/route_eval_labels.json. The transcripts
-themselves stay in ~/VoiceMemoTranscripts and out of this repo: they are
-personal recordings, and an eval on your voice and your corpus does not
-travel anyway (same argument as docs/stt-eval-corpus.md).
+Bring your own data: voice memos are personal, so neither transcripts nor
+labels are in this repo. Transcripts are ~/VoiceMemoTranscripts/<file>.json,
+each with a "text" key. Labels default to
+~/.local/share/tutai/eval/route_labels.json (or pass --labels):
+
+    {"cases": [{"file": "<transcript name without .json>", "keep": true,
+                "vault": "<vault name, or none>", "note": "why"}]}
 
 Usage:
     uv run python scripts/bench_route.py
@@ -51,7 +54,7 @@ import httpx
 from tutai.config import load_config
 from tutai.llm_remote import NO_THINKING, resolve_llm_backend
 
-LABELS = Path(__file__).parent / "route_eval_labels.json"
+LABELS = Path("~/.local/share/tutai/eval/route_labels.json").expanduser()
 TRANSCRIPTS = Path("~/VoiceMemoTranscripts").expanduser()
 
 # Whisper on a long recording produces plenty of text; the decision is
@@ -103,8 +106,8 @@ def load_vaults() -> dict[str, str]:
     return out
 
 
-def load_cases() -> tuple[dict[str, str], list[dict[str, Any]]]:
-    spec = json.loads(LABELS.read_text(encoding="utf-8"))
+def load_cases(labels: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    spec = json.loads(labels.read_text(encoding="utf-8"))
     vaults = load_vaults()
     cases = []
     for case in spec["cases"]:
@@ -235,9 +238,14 @@ def main() -> int:
     ap.add_argument("--models", default=cfg.llm_intent_fast_model,
                     help="comma-separated model ids to compare")
     ap.add_argument("--json", help="write full results here")
+    ap.add_argument("--labels", type=Path, default=LABELS,
+                    help="your labelled memos, as JSON (format above)")
     args = ap.parse_args()
 
-    vaults, cases = load_cases()
+    if not args.labels.is_file():
+        print(f"no labels at {args.labels} — see --help for the format", file=sys.stderr)
+        return 1
+    vaults, cases = load_cases(args.labels)
     if not cases:
         print("no cases loaded — is ~/VoiceMemoTranscripts populated?", file=sys.stderr)
         return 1

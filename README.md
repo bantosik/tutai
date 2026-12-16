@@ -1,12 +1,40 @@
 # Tutai
 
-A fully-local AI control center for macOS. Speech-to-text, LLM chat, text-to-speech — all running on your machine, no cloud.
+Dictation, voice commands and small AI tools for macOS, running mostly on
+your own machine.
 
-Provides three things:
+- **Dictate anywhere.** Hold a key, talk, let go: the text appears at the cursor.
+- **Run commands by voice.** Say "hey Jarvis", then for example "open Safari",
+  "fix grammar" or "translate this". Commands that work on text read it from
+  the clipboard and put the result back there.
+- **Script it.** Command-line tools for transcription, text recognition in
+  images, speech, and prompts to a local language model.
 
-1. **A menu-bar app** with global hotkeys for dictation (speech → focused text field) and a voice assistant (speech → LLM → TTS).
-2. **Pipeable CLI commands** for transcription and LLM completion that fit naturally into shell pipelines and Apple Shortcuts.
-3. **A Python library** if you want to build something custom on top.
+Needs an Apple Silicon Mac with 16 GB of RAM or more.
+
+**Language.** Speech recognition detects the language you speak. The built-in
+skills were written for a Polish speaker: their prompts are in Polish, most
+have both Polish and English trigger phrases, and some always answer in Polish
+(`summarize-clipboard`, for example). To change one, copy its folder from
+`src/tutai/skills_builtin/` to `~/.tutai/skills/` and edit the prompt.
+
+## What leaves your Mac
+
+Speech recognition, speech output and the local language models run on your
+machine. These parts use the network:
+
+- **Seven built-in skills send text to Anthropic's API**: `ask`,
+  `assumptions`, `key-points`, `name-concept`, `next-action`, `reply` and
+  `steelman`. They send what you said and, for most of them, your clipboard.
+  They work only if you add an Anthropic API key; without one they fail and
+  everything else keeps working.
+- Voice web searches open DuckDuckGo in your browser, and `youtube-subs`
+  contacts YouTube.
+- Models are downloaded from Hugging Face and GitHub the first time they are
+  needed.
+
+To run one of those seven skills locally, copy it to `~/.tutai/skills/` and
+change `backend: haiku` to `backend: default`.
 
 ---
 
@@ -14,17 +42,14 @@ Provides three things:
 
 - [Quick start](#quick-start)
 - [Memory profiles](#memory-profiles)
+- [Using the menu-bar app](#using-the-menu-bar-app)
 - [CLI commands](#cli-commands)
-- [Menu-bar app](#menu-bar-app)
-- [Architecture](#architecture)
 - [Models](#models)
-  - [What gets downloaded and from where](#what-gets-downloaded-and-from-where)
-  - [Adding a different LLM](#adding-a-different-llm)
-  - [Adding a different TTS voice](#adding-a-different-tts-voice)
-  - [Switching the Whisper model](#switching-the-whisper-model)
 - [Apple Shortcuts integration](#apple-shortcuts-integration)
 - [Permissions](#permissions)
-- [Configuration reference](#configuration-reference)
+- [Configuration](#configuration)
+- [How it fits together](#how-it-fits-together)
+- [License](#license)
 
 ---
 
@@ -78,9 +103,18 @@ To run it permanently, `scripts/install.sh` installs both LaunchAgents
 (server and menu bar) and starts them.
 
 For keyboard and mouse shortcuts (hold right ⌘ to dictate, a Caps Lock
-layer), see [`clients/karabiner/`](clients/karabiner/README.md). The whole
-setup of another Mac, in Polish, step by step:
-[`docs/drugi-komputer.md`](docs/drugi-komputer.md).
+layer), see [`clients/karabiner/`](clients/karabiner/README.md).
+
+Optional: to use the skills that call Anthropic's API, store a key in the
+Keychain (the command asks for it), then restart the server:
+
+```bash
+security add-generic-password -a "$(id -un)" -s ANTHROPIC_API_KEY -w
+```
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.tutai.server
+```
 
 ---
 
@@ -166,13 +200,49 @@ oMLX) is not installed by default; add it with `make install-llama`.
 
 ---
 
+## Using the menu-bar app
+
+`scripts/install.sh` starts it now and at every login. An icon in the menu bar
+shows whether it is listening. There are two ways to talk to it.
+
+**The wake word.** Say "hey Jarvis", wait for the sound, then say the command.
+It ends when you stop talking. The word is `wake.word` in the config.
+
+**A key.** The app listens for two keys that no keyboard has, so they never
+clash with anything: **F18** for dictation and **F19** for a command. A
+remapper turns a real key or mouse button into one of them; the ready-made
+[Karabiner rules](clients/karabiner/README.md) use right ⌘ for dictation.
+Hold it while you talk, or tap once to start and again to stop.
+
+| Say | What happens |
+|---|---|
+| "open Safari" | opens the app |
+| "start dictation", then talk | your words go to the clipboard (with the dictation key, they are also pasted at the cursor) |
+| "note this", then talk | saves a note in Apple Notes |
+| "fix grammar", "rephrase this", "translate this" | reworks the text on the clipboard |
+| "flashcard", "explain this", "fact check" | works in the background; the result waits in the inbox |
+
+The inbox is at <http://127.0.0.1:8765/inbox>, or **Open Inbox** in the menu.
+**Pause Listening** turns the wake word off; the keys still work.
+
+Each command is a *skill*, a folder with a prompt in it. The built-in ones are
+in [`src/tutai/skills_builtin/`](src/tutai/skills_builtin/); put your own in
+`~/.tutai/skills/`. [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-skill) has a
+complete example.
+
+---
+
 ## CLI commands
 
-Both commands are **pipeable**: stdout contains only the result; progress goes to stderr (silence with `2>/dev/null`).
+The commands are in `.venv/bin/`. All are **pipeable**: stdout contains only the result; progress goes to stderr (silence with `2>/dev/null`).
+
+Each call loads the models it needs. If the Tutai server is running, `export TUTAI_SERVER=http://127.0.0.1:8765` makes plain-text transcription and prompts use the models it already has in memory, which is much faster.
+
+Besides the two below there are `tutai-ocr` (text in an image), `tutai-tts` (speak text) and `tutai-doctor` (check the setup); each has `--help`.
 
 ### `tutai-transcribe`
 
-Transcribe an audio or video file using `faster-whisper`. Accepts anything PyAV can decode (`.opus`, `.m4a`, `.mp3`, `.wav`, `.flac`, `.mp4`, `.mov`, …).
+Transcribe an audio or video file with the Whisper model from your config. Accepts common formats (`.opus`, `.m4a`, `.mp3`, `.wav`, `.flac`, `.mp4`, `.mov`, …).
 
 ```bash
 tutai-transcribe AUDIO_FILE [--format text|json|srt]
@@ -188,7 +258,7 @@ tutai-transcribe AUDIO_FILE [--format text|json|srt]
 | `--format json` | List of `{start, end, text}` segments |
 | `--format srt` | SubRip subtitles (great for video) |
 | `--language pl` | Force language (`en`, `pl`, `es`, …). Default: auto-detect. |
-| `--model large-v3` | Override Whisper model (`tiny`, `base`, `small`, `medium`, `large-v3`) |
+| `--model MODEL` | Use another Whisper model; see [Switching the Whisper model](#switching-the-whisper-model) for names |
 | `--copy` | Also copy the result to the macOS clipboard |
 | `--output FILE` | Write to a file instead of stdout |
 
@@ -197,7 +267,7 @@ tutai-transcribe AUDIO_FILE [--format text|json|srt]
 ```bash
 tutai-transcribe meeting.m4a                          # → transcript on stdout
 tutai-transcribe video.mp4 --format srt --output sub.srt
-tutai-transcribe interview.opus --model large-v3 --copy
+tutai-transcribe interview.opus --language en --copy
 ```
 
 ### `tutai-llm`
@@ -206,7 +276,7 @@ Run a prompt through the configured local LLM. Accepts the prompt as an argument
 
 ```bash
 tutai-llm [PROMPT] [--system "..."]
-                     [--model PATH]
+                     [--model MODEL]
                      [--stream]
                      [--copy]
                      [--max-tokens N]
@@ -216,7 +286,7 @@ tutai-llm [PROMPT] [--system "..."]
 | Flag | Description |
 |------|-------------|
 | `--system, -s` | System prompt override (replaces config default) |
-| `--model PATH` | Path to a GGUF model (overrides config) |
+| `--model MODEL` | Use another model that oMLX serves, by name |
 | `--stream` | Print tokens as they're generated |
 | `--copy` | Copy the response to the clipboard |
 | `--max-tokens` | Cap response length (default 512) |
@@ -231,7 +301,7 @@ tutai-llm "Explain TCP in one sentence."
 # Stdin
 echo "What is the capital of France?" | tutai-llm
 
-# System-prompt override (Llama 3.1 follows this well; Mistral 7B Q4 ignores it)
+# System-prompt override
 tutai-llm --system "Always respond in pirate speak." "What is 2+2?"
 
 # Strict JSON output
@@ -258,192 +328,37 @@ cat notes.txt | tutai-llm "Summarize the above in one paragraph."
 
 ---
 
-## Menu-bar app
-
-Run with `make run`. An `AI` icon appears in the menu bar.
-
-| Hotkey | Mode | What happens |
-|--------|------|--------------|
-| Hold `Cmd+Shift+D` | Dictation | Speech → Whisper → paste into the focused text field |
-| Hold `Cmd+Shift+A` | Assistant | Speech → Whisper → LLM → spoken response via Piper |
-
-Recording auto-stops 1.5 s after you stop speaking (Silero VAD), or when you release the hotkey. Hotkeys are configurable in `~/.config/tutai/config.yaml`.
-
-You can also click items in the menu to trigger dictation/assistant manually (handy if hotkeys aren't granted yet).
-
----
-
-## Architecture
-
-```
-┌─ Menu bar app (rumps, main thread) ────────────────────────┐
-│                                                             │
-│  ┌─ Hotkey listener (pynput, daemon thread) ─┐             │
-│  │   Cmd+Shift+D press → start_recording()    │             │
-│  │   Cmd+Shift+D release → run_dictation()    │             │
-│  └────────────────────────────────────────────┘             │
-│                                                             │
-│  ┌─ Pipeline (worker thread, one at a time) ─┐             │
-│  │                                             │             │
-│  │   AudioRecorder ──► SpeechToText ──► insert_text()       │
-│  │   (sounddevice +     (faster-whisper)  (Quartz CGEvent   │
-│  │    Silero VAD)                          → Cmd+V paste)   │
-│  │                                                          │
-│  │   AudioRecorder ──► STT ──► LLMInference ──► TTS         │
-│  │                              (llama-cpp,      (Piper)    │
-│  │                               Metal GPU)                 │
-│  └─────────────────────────────────────────────────────────┘│
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Modules
-
-| File | Role |
-|------|------|
-| `app.py` | Menu-bar UI (rumps), wires hotkeys to pipeline |
-| `hotkeys.py` | Push-to-talk via pynput (press starts recording, release stops + processes) |
-| `audio.py` | Microphone recording + Silero VAD auto-stop |
-| `stt.py` | faster-whisper wrapper (CPU int8, multilingual) |
-| `llm.py` | llama-cpp-python wrapper (Metal GPU offload) |
-| `tts.py` | Piper TTS wrapper, with sentence-streaming for low-latency speech |
-| `textinsert.py` | Save clipboard → set new text → simulate `Cmd+V` → restore clipboard |
-| `pipeline.py` | Orchestrates the dictation and assistant flows |
-| `cli.py` | `tutai-transcribe` entrypoint |
-| `cli_llm.py` | `tutai-llm` entrypoint |
-| `permissions.py` | Accessibility/microphone checks |
-| `config.py` | YAML config loader (`~/.config/tutai/config.yaml`) |
-| `models.py` | Piper URL derivation, `provision_models()`, and model-path validation |
-
-### Threading
-
-- **Main thread**: rumps NSRunLoop (UI). Never blocked.
-- **Hotkey thread**: pynput keyboard listener daemon.
-- **Audio thread**: sounddevice callback + a VAD consumer thread.
-- **Worker thread**: STT → LLM → TTS, one at a time, behind a lock.
-
-The GIL is not a bottleneck — faster-whisper, llama-cpp, and Piper all release it during their C/C++ inference loops.
-
-### Performance & timing
-
-Every inference call and pipeline phase is instrumented and prints to **stderr** as `[timing] <label> <seconds>` lines. CLI stdout pipes stay clean.
-
-Sample dictation run:
-
-```
-[timing] stt.load 1.842s model=base
-[timing] dictation.stop_record 0.012s samples=48000
-[timing] stt.transcribe 0.451s chars=64 segments=1 audio_s=3.0
-[timing] dictation.stt 0.452s
-[timing] dictation.insert 0.183s chars=64
-[timing] dictation.total 0.654s (stop_record=0.012s, stt=0.452s, insert=0.183s)
-```
-
-Sample assistant run:
-
-```
-[timing] dictation.stt 0.451s
-[timing] llm.stream 4.231s out_tok=87 ttft=0.182s tok/s=20.6
-[timing] tts.synthesize 0.314s chars=152 audio_s=6.4
-[timing] tts.play 6.412s samples=141312
-[timing] assistant.llm_tts 6.730s
-[timing] assistant.total 7.205s (stop_record=0.011s, stt=0.451s, llm_tts=6.730s)
-```
-
-Server requests log a per-endpoint line and surface the wall-clock total in the `X-Timing-Total` response header:
-
-```
-INFO:tutai.server:[timing] http POST /transcribe 0.512s status=200
-```
-
-Disable all timing output with `TUTAI_TIMING=0` (e.g. for benchmarks where stderr noise matters).
-
----
-
 ## Models
 
 ### Where each model comes from
 
-Models reach this machine three different ways. Conflating them is what made
-the old `make download-models` misleading — it fetched a 4.4 GB LLM the config
-had already deprecated, and the wrong TTS voice.
+| Model | Used for | How it gets here | Size |
+|-------|----------|------------------|------|
+| Piper voice (e.g. `en_US-amy-medium`) | speaking | `make models` downloads the voice your config names | ~64 MB |
+| Whisper (`mlx-community/whisper-large-v3-turbo`) | speech recognition | downloaded on first use | ~1.6 GB |
+| openWakeWord (`hey_jarvis`) | wake word | comes with the installed package | ~2 MB |
+| Silero VAD | noticing that you stopped talking | downloaded on first use | ~2 MB |
+| Gemma 4B, and Qwen 2.5 32B on `large` | understanding commands, rewriting text | you download them into oMLX | ~4 GB, ~18 GB |
 
-| Model | Used for | Provisioned by | Size |
-|-------|----------|----------------|------|
-| Piper voice (e.g. `pl_PL-gosia-medium`) | TTS | **`make models`** — this repo. The URL is derived from `models.tts_model`, so it always fetches the voice your config names | ~64 MB |
-| Whisper (e.g. `mlx-community/whisper-large-v3-turbo`) | STT | **automatic** on first use → `~/.cache/huggingface/hub/` | ~1.5 GB |
-| openWakeWord (e.g. `hey_jarvis`) | wake word | **automatic** — ships inside the installed package | ~2 MB |
-| `silero_vad.onnx` | end-of-speech detection | **automatic** on first capture → models dir | ~2 MB |
-| `llm_remote_model` (e.g. `Qwen2.5-32B-Instruct-4bit`) | LLM | **oMLX**, from its own store at `~/.omlx/models` | ~18 GB |
-| `llm_intent_fast_model` (e.g. `gemma-4-e4b-it-4bit`) | fast intent classification | **oMLX** | ~4 GB |
-
-```bash
-make models    # fetch what this repo owns; report the status of the rest
-make doctor    # verify all three classes, including that oMLX has the models
-```
-
-**oMLX is a separate service** (Homebrew) and this repo never provisions it.
-It has no `pull` subcommand — it serves any subdirectory of its model dir that
-contains `config.json` + `*.safetensors`, so weights go in like this:
-
-```bash
-hf download mlx-community/Qwen2.5-32B-Instruct-4bit \
-  --local-dir ~/.omlx/models/Qwen2.5-32B-Instruct-4bit
-omlx start
-```
-
-`tutai-doctor` checks that oMLX is listening and that both configured models
-are present, and prints exactly this command when one is missing. It probes
-oMLX **without credentials** — an unauthenticated 401 already proves the
-server is up — so it never reads the API key in `~/.omlx/settings.json`.
-
-**No LLM is downloaded automatically any more.** `llm_backend: remote` is the
-supported path; the in-process llama-cpp GGUF backend is deprecated. If you
-are reviving it, fetch a GGUF manually as described below and set
-`models.llm_model`.
+`make doctor` checks all of them and prints the command to run when one is
+missing.
 
 ### Adding a different LLM
 
-Any GGUF file works. Recommended alternatives we've tested or vetted:
-
-| Model | URL | Size | Notes |
-|-------|-----|------|-------|
-| **Llama 3.1 8B Instruct Q4_K_M** ⭐ | [`lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF`](https://huggingface.co/lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF) → `Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf` | 4.9 GB | Excellent system-prompt following. Recommended default. |
-| Mistral 7B Instruct v0.3 Q4_K_M | [`TheBloke/Mistral-7B-Instruct-v0.2-GGUF`](https://huggingface.co/TheBloke/Mistral-7B-Instruct-v0.2-GGUF) | 4.4 GB | Smaller, faster, but ignores system prompts in our tests. |
-| Phi-3 Mini 4K Instruct | [`microsoft/Phi-3-mini-4k-instruct-gguf`](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-gguf) | ~2.3 GB | Tiny, surprisingly capable, fast. |
-| Qwen2.5 7B Instruct | [`bartowski/Qwen2.5-7B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF) | ~4.7 GB | Strong reasoning, good at code and structured output. |
-
-**Manual download:**
+Language models are served by oMLX, a separate program. It serves every folder
+in `~/.omlx/models` that holds a model in MLX format:
 
 ```bash
-curl -fL --progress-bar \
-  -o ~/.local/share/tutai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf \
-  "https://huggingface.co/lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+hf download mlx-community/<model> --local-dir ~/.omlx/models/<model>
 ```
 
-Then point `models.llm_model` in your config at the new file:
+Restart oMLX, then name the folder in `~/.config/tutai/config.yaml`:
 
 ```yaml
 models:
-  llm_model: "~/.local/share/tutai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
+  llm_remote_model: "<model>"        # main model
+  llm_intent_fast_model: "<model>"   # fast model for classification
 ```
-
-Or override per-command without editing the config:
-
-```bash
-tutai-llm --model ~/.local/share/tutai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf "..."
-```
-
-#### Quantization quick guide
-
-GGUF files come in different precisions; the part after the last `.` (`Q4_K_M`, `Q5_K_M`, `Q8_0`, `F16`) is the quantization level.
-
-| Level | Size (7-8B model) | Quality | Use when |
-|-------|-------------------|---------|----------|
-| `Q3_K_S` | ~3 GB | Lower | Memory-constrained |
-| `Q4_K_M` | ~4.5 GB | Good | **Default — best size/quality tradeoff** |
-| `Q5_K_M` | ~5.5 GB | Very good | More headroom |
-| `Q8_0` | ~8 GB | Near-lossless | Best quality you'll hear locally |
-| `F16` | ~14 GB | Lossless | If you have the RAM and want max quality |
 
 ### Adding a different TTS voice
 
@@ -475,23 +390,18 @@ https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/<lang>/<lang_LANG>/<v
 
 ### Switching the Whisper model
 
-`faster-whisper` downloads STT models automatically on first use (cached at `~/.cache/huggingface/hub/`). To change which one:
+Set any MLX Whisper model from
+[mlx-community](https://huggingface.co/mlx-community) in your config; it is
+downloaded on first use:
 
 ```yaml
 models:
-  whisper_model: "large-v3"   # tiny | base | small | medium | large-v3
-  whisper_language: null      # null = auto-detect, or "pl", "en", "es", …
+  whisper_model: "mlx-community/whisper-small-mlx"   # ~0.5 GB instead of ~1.6 GB
+  whisper_language: "en"                             # null = detect automatically
 ```
 
-| Model | Size | Multilingual quality | Speed |
-|-------|------|----------------------|-------|
-| `tiny` | 39 MB | Poor for non-English | Fastest |
-| `base` | 74 MB | OK English, weak elsewhere | Very fast |
-| `small` | 244 MB | Decent for major languages | Fast |
-| `medium` | 769 MB | Good for major languages | Moderate |
-| `large-v3` | 2.9 GB | Excellent across all languages | Slower (still real-time on M-series) |
-
-For Polish/Spanish/multilingual content, **use `large-v3`**. For English-only dictation, `base.en` is much faster and good enough.
+Smaller models are faster and use less memory, but make more mistakes,
+especially outside English.
 
 ---
 
@@ -564,72 +474,76 @@ The shortcut's output is plain text; pipe it into **Copy to Clipboard**, **Quick
 - Always use absolute paths to the binaries — Shortcuts doesn't inherit your shell PATH.
 - `2>/dev/null` keeps stderr noise (model loading messages) from polluting the next action.
 - The first call after a reboot is slow (cold model load). Subsequent calls are fast because macOS caches the model files in disk cache.
-- For maximum security, build the standalone `.app` bundle (`make app`) and grant Accessibility only to that app, not to Terminal — see *Permissions* below.
 
 ---
 
 ## Permissions
 
-### What needs what
+Grant both under System Settings → Privacy & Security. Each should list a
+single **Tutai** entry.
 
-| Permission | Required for | Where to grant |
-|------------|--------------|----------------|
-| **Microphone** | All audio recording (menu-bar app, `tutai-transcribe` does NOT need this — it reads files) | System Settings → Privacy & Security → Microphone |
-| **Accessibility** | Global hotkeys + simulating Cmd+V to paste into focused fields | System Settings → Privacy & Security → Accessibility |
-| **Input Monitoring** | Global hotkeys (in some macOS versions) | System Settings → Privacy & Security → Input Monitoring |
+| Permission | What it is for | How to grant it |
+|------------|----------------|-----------------|
+| **Microphone** | hearing you | macOS asks the first time |
+| **Accessibility** | pasting dictated text, reading the selected text, and keeping the dictation key from reaching other apps | menu-bar icon → **Enable Selection Access…**, turn on the switch, then [restart both agents](#configuration) |
 
-### Why granting Terminal Accessibility is risky
+Without Accessibility, commands use the clipboard instead of the selection.
+The command-line tools that only read files need neither.
 
-If you grant the Terminal app Accessibility, **every command run in Terminal** gets accessibility powers — that includes anything you `pip install`, run via `npx`, etc. For a development setup that's fine; for daily use it's too broad.
-
-### Better: build a standalone `.app`
-
-```bash
-make app
-# Move dist/Tutai.app to /Applications, launch it from Finder.
-# Grant Accessibility to ONLY "Tutai" — leave Terminal disabled.
-```
-
-The bundle uses `LSUIElement = true`, so it's menu-bar-only (no dock icon). The CLI commands (`tutai-transcribe`, `tutai-llm`) never need Accessibility — they only read files and print text — so they continue to work from Terminal regardless.
+After `brew upgrade python`, run `scripts/install.sh` again. macOS then treats
+Tutai as a new app, so turn the switches back on and
+[restart both agents](#configuration).
 
 ---
 
-## Configuration reference
+## Configuration
 
-`~/.config/tutai/config.yaml`. All sections are optional; missing values fall back to defaults.
+Tutai reads `~/.config/tutai/config.yaml`; set `TUTAI_CONFIG` to use another
+file. [`config.example.yaml`](config.example.yaml) explains the main settings.
+After a change, restart both agents:
 
-```yaml
-hotkeys:
-  dictation: "<cmd>+<shift>+d"    # Push-to-talk for dictation
-  assistant: "<cmd>+<shift>+a"    # Push-to-talk for voice assistant
-
-models:
-  whisper_model: "large-v3"
-  whisper_language: null          # null = auto-detect
-
-  llm_model: "~/.local/share/tutai/models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
-  llm_n_gpu_layers: -1            # -1 = offload everything to Metal
-  llm_context_length: 4096
-
-  tts_model: "~/.local/share/tutai/models/en_US-amy-medium.onnx"
-  tts_config: "~/.local/share/tutai/models/en_US-amy-medium.onnx.json"
-
-audio:
-  sample_rate: 16000
-  channels: 1
-  vad_threshold: 0.5              # Silero confidence (0.0-1.0)
-  silence_duration: 1.5           # Seconds of silence to auto-stop
-  max_duration: 30.0              # Max recording length
-
-models_dir: "~/.local/share/tutai/models"
-system_prompt: "You are a helpful assistant. Be concise."
+```bash
+launchctl kickstart -k gui/$(id -u)/com.tutai.server
 ```
 
-Override the config location by setting `TUTAI_CONFIG=/path/to/config.yaml`.
+```bash
+launchctl kickstart -k gui/$(id -u)/com.tutai.menubar
+```
+
+`data_logging` is off by default. Turned on, it keeps your commands and their
+audio on this Mac for later review.
+
+To remove the menu-bar app, run `scripts/uninstall.sh`.
+
+---
+
+## How it fits together
+
+Three programs run in the background:
+
+- the **menu-bar app** listens for the wake word and keys, and records;
+- the **Tutai server** (`127.0.0.1:8765`) does speech recognition, runs skills
+  and serves the inbox page. It has no password, so keep it on that address;
+- **oMLX** (`:5555`) runs the language models.
+
+More detail: [voice commands step by step](docs/pipeline.md),
+[registers, a clipboard with several slots](docs/registers.md),
+[Stream Deck plugin](clients/streamdeck/README.md), and the
+[developer guide](CLAUDE.md) for restarting, logs and troubleshooting.
 
 ---
 
 ## License
 
-MIT for this project's code.
-Bundled / downloaded models retain their respective upstream licenses (see the *Models* section above).
+Tutai's own code is under the [MIT license](LICENSE). It depends on other
+projects with their own terms. Two matter if you want to redistribute it or
+use it commercially:
+
+- **Piper** (`piper-tts`, speech output) is GPL-3.0-or-later. A packaged app
+  that includes it must follow the GPL.
+- **The openWakeWord models** (such as "hey Jarvis") are
+  [CC BY-NC-SA 4.0](https://huggingface.co/davidscripka/openwakeword), which
+  does not allow commercial use.
+
+Piper voices, Whisper, Gemma and Qwen each have their own license; check the
+page you download them from.

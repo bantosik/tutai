@@ -29,7 +29,10 @@ class TextToSpeech:
         if not self._config.tts_model:
             raise RuntimeError("No TTS model path configured. Set models.tts_model in config.")
 
-        from piper.voice import PiperVoice
+        try:
+            from piper_tts import PiperVoice  # pyright: ignore[reportMissingImports]
+        except ImportError:  # piper-tts releases that still name the package `piper`
+            from piper import PiperVoice  # pyright: ignore[reportMissingImports]
 
         model_path = str(Path(self._config.tts_model).expanduser())
         config_path = (

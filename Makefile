@@ -5,7 +5,7 @@ BIN := $(VENV)/bin
 # there and through the venv's own pip otherwise.
 PIP := $(shell command -v uv >/dev/null 2>&1 && echo "uv pip install --python $(BIN)/python" || echo "$(BIN)/pip install")
 
-.PHONY: types-update venv install install-dev install-llama run app models clean \
+.PHONY: types-update venv install install-dev install-llama run models clean \
         check ci test types doctor monitor deploy
 
 # Create virtual environment.
@@ -73,15 +73,6 @@ run:
 #          auto-fetched and oMLX-provided models. Verify with `make doctor`.
 models:
 	$(BIN)/python scripts/download_models.py
-
-# Build standalone .app bundle (gets its own Accessibility permission entry)
-app:
-	$(BIN)/pip install py2app
-	$(BIN)/python setup_app.py py2app --dist-dir dist
-	@echo ""
-	@echo "Built: dist/Tutai.app"
-	@echo "Move it to /Applications, then grant only Tutai Accessibility permissions."
-	@echo "  open dist/"
 
 clean:
 	rm -rf build/ dist/ *.egg-info src/*.egg-info $(VENV)

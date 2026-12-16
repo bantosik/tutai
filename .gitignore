@@ -44,3 +44,6 @@ resources/
 
 # Default TUTAI_OUTPUT_DIR for shell-class skills (yt-dlp downloads, etc.)
 output/
+
+# Git bundles (repo copies made for moving between machines)
+*.bundle

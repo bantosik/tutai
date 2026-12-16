@@ -27,10 +27,10 @@ POST {{host}}/transcribe
 Content-Type: multipart/form-data; boundary=WebAppBoundary
 
 --WebAppBoundary
-Content-Disposition: form-data; name="audio"; filename="other-command.wav"
+Content-Disposition: form-data; name="audio"; filename="sample-command.wav"
 Content-Type: audio/wav
 
-< ./fixtures/other-command.wav
+< ./fixtures/sample-command.wav
 --WebAppBoundary
 Content-Disposition: form-data; name="language"
 

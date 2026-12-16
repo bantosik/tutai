@@ -65,7 +65,8 @@ def _main() -> int:
     parser.add_argument(
         "--model",
         default=None,
-        help="Path to GGUF model file (overrides config).",
+        help="Model to use instead of the configured one: an oMLX model name, "
+             "or a GGUF file path with llm_backend: local.",
     )
     parser.add_argument(
         "--stream",
@@ -99,7 +100,10 @@ def _main() -> int:
     # Load config and apply overrides
     config = load_config()
     if args.model:
-        config.models.llm_model = args.model
+        if config.models.llm_backend == "remote":
+            config.models.llm_remote_model = args.model
+        else:
+            config.models.llm_model = args.model
 
     system_prompt = args.system if args.system is not None else config.system_prompt
 
@@ -125,7 +129,8 @@ def _main() -> int:
             print("Copied to clipboard.", file=sys.stderr)
         return 0
 
-    if not config.models.llm_model:
+    remote = config.models.llm_backend == "remote"
+    if not remote and not config.models.llm_model:
         print(
             "Error: no LLM model configured. Set models.llm_model in "
             "~/.config/tutai/config.yaml or pass --model.",
@@ -133,7 +138,8 @@ def _main() -> int:
         )
         return 1
 
-    print(f"Loading LLM from {config.models.llm_model}...", file=sys.stderr)
+    name = config.models.llm_remote_model if remote else config.models.llm_model
+    print(f"Using LLM {name}...", file=sys.stderr)
     llm = LLMInference(config.models)
     try:
         llm.load()

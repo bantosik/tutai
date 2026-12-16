@@ -38,7 +38,7 @@ def _build_token_pool(llm, n_min: int) -> list[int]:
 
 def measure(name: str, model_path: str, n_ctx: int, **llama_kwargs) -> dict:
     """Load `model_path` with `llama_kwargs`, run pp/tg micro-benchmarks, return metrics."""
-    from llama_cpp import Llama
+    from llama_cpp import Llama  # pyright: ignore[reportMissingImports]
 
     print(f"\n=== {name} ===")
     print(f"  flags: n_ctx={n_ctx}, {llama_kwargs}")

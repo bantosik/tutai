@@ -19,8 +19,7 @@ Run again, it replaces our rules rather than doubling them. Options:
 `--no-mouse`, `--no-right-cmd`, `--no-caps`, and `--terminal` / `--editor`
 with another app's bundle id.
 
-Setting up another Mac: [`docs/drugi-komputer.md`](../../docs/drugi-komputer.md)
-(Polish, for a person) or [`AGENT.md`](AGENT.md) (for a coding agent).
+To have a coding agent set this up, point it at [`AGENT.md`](AGENT.md).
 
 Rules in `tutai.json` beyond the two test shortcuts and the mouse:
 
